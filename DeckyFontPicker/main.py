@@ -16,6 +16,7 @@
 from __future__ import annotations  # PEP 563：注解惰性化为字符串，永不运行期求值（TypedDict 类体注解与内建泛型注解均不再抬高解释器地板）
 
 import asyncio
+import concurrent.futures
 import hashlib
 import hmac
 import json
@@ -1188,38 +1189,107 @@ def _protected_cache_files(state, families):
 # --------------------------------------------------------------------------- #
 
 # --------------------------------------------------------------------------- #
-# 桌面配置器（探针 1.6.0-prerelease）：最小只读 HTML 页，字符串常量嵌 main.py，
-# 零依赖、仅中文（探针专用，不进四字典）。结构：
-#   ① 可达性横幅（服务端静态渲染，URL 一打开即证明 localhost 可达）
+# 桌面配置器（1.6.0-pre.3）：分区注入编辑器 + URL 稳定化。字符串常量嵌 main.py，
+# 零依赖、仅中文（桌面工具，不进四字典）。本节常量：
+# --------------------------------------------------------------------------- #
+# 固定默认端口（范围 C URL 稳定化）：本机 `ss -tlnp | grep 21890` 于 2026-11-21
+# 确认无监听（未占用）。FontServer 启动先试此端口，被占回落随机（pre.2 行为）；
+# 回落时 payload 的 config_url / server.port 如实显示实际端口。
+DESKTOP_CONFIG_DEFAULT_PORT = 21890
+# 写路由 body 大小上限（范围 A / 施工单 §6 P3-a 顺手修）：64KB，超限 413。
+CONFIG_API_BODY_LIMIT = 64 * 1024
+# 桌面配置 token 的 state 持久化键（范围 C）：重启复用 → 配置页 URL 跨重启稳定
+# 可收藏。与字体 URL 单 token 同源机制（FontServer 实例属性优先，无则取 state，
+# 启动时未存则生成并落盘；读失败重掷，绝不因 token 崩启动）。
+DESKTOP_CONFIG_TOKEN_KEY = "desktop_config_token"
+# 403 页面（范围 C / §4 P3）：收藏 URL 因 token 轮换失效时的极简引导页。
+_DESKTOP_CONFIG_403_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeckyFontPicker 配置页：URL 已失效</title>
+</head>
+<body style="font-family: sans-serif; max-width: 560px; margin: 48px auto; color: #222; line-height: 1.6;">
+<h1>URL 已失效</h1>
+<p>配置页地址已随令牌轮换失效（令牌用于本机鉴权，轮换属正常安全行为）。</p>
+<p>请打开 Steam 的 DeckyFontPicker 插件面板，从「桌面配置页」一行重新复制最新地址。</p>
+</body>
+</html>
+"""
+
+# --------------------------------------------------------------------------- #
+# 编辑器页（范围 B）：中文单语、零依赖单文件。结构：
+#   ① 可达性横幅（探针遗产，URL 一打开即证明 localhost 可达）
 #   ② 环境信息：UA（本地取）+ region mode / registry_version（来自 state API）
-#   ③ JS fetch /config/api/state 的第二重可达性证明（页面加载与 API 是两条独立验证）
-#   ④ 只读 region 状态摘要（5 区域 × latin/cjk 声明/生效值）
-# 无编辑器、无预览、无任何 POST 调用；token 从页面 URL 查询参数带入。
+#   ③ JS fetch /config/api/state 的第二重可达性证明（页面加载与 API 两条独立验证）
+#   ④ 主开关（region_mode，与面板同 RPC 状态单源）+ 作用域选择（全局 + 4 页）
+#   ⑤ 5 区域 × latin/cjk 槽位网格：声明值/生效值（数据来自 /config/api/state，
+#      含 page_regions 每页矩阵），更换字体弹原生 <dialog> 族选择器
+#   ⑥ 即时生效：每次 POST 成功 → 用响应 payload 重渲染（写路由响应统一带最新
+#      状态矩阵，无需手动刷新）；失败红字提示响应原文
+# XSS 红线：全部 textContent 渲染（族名来自 fc-list 可能含特殊字符），
+# 禁 innerHTML/insertAdjacentHTML；POST 一律 JSON.stringify + application/json。
+# 本 <style> 是浏览器侧样式，不是注入 CSS，与 _build_css 字节门禁无关。
+# token 从页面 URL 查询参数带入；写请求禁止跨源（响应无 CORS 头 + token 必带）。
 # --------------------------------------------------------------------------- #
 _DESKTOP_CONFIG_HTML = """<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DeckyFontPicker 桌面配置器探针</title>
+<title>DeckyFontPicker 桌面配置器 · 分区注入编辑器</title>
 <style>
-  body { font-family: sans-serif; margin: 24px auto; max-width: 860px; color: #222; }
+  body { font-family: sans-serif; margin: 24px auto; max-width: 960px; color: #222; color-scheme: light; }
   h1 { font-size: 19px; margin: 14px 0 4px; }
   h2 { font-size: 15px; margin-top: 24px; }
+  h3 { font-size: 14px; margin: 0 0 6px; }
   #banner { background: #e6f4ea; color: #1e8e3e; border: 1px solid #b7dfc2;
             padding: 10px 14px; border-radius: 6px; font-size: 14px; font-weight: 600; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { border: 1px solid #bbb; padding: 5px 10px; font-size: 13px; text-align: left; }
-  th { background: #f2f2f2; }
   .muted { color: #777; font-size: 12px; }
-  .err { color: #c0392b; font-size: 12px; }
-  .ok { color: #1e8e3e; font-size: 12px; }
+  .err { color: #c0392b; font-size: 13px; min-height: 1.2em; font-weight: 600; }
+  .ok { color: #1e8e3e; font-size: 13px; min-height: 1.2em; }
+  .vh { position: absolute; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px;
+        margin: -1px; padding: 0; border: 0; white-space: nowrap; }
+  fieldset { border: 1px solid #ccc; border-radius: 6px; margin: 10px 0; padding: 8px 12px; }
+  legend { font-size: 13px; font-weight: 600; padding: 0 6px; }
+  label { font-size: 13px; }
+  select, input[type="search"] { font: inherit; font-size: 14px; padding: 6px 8px; min-height: 32px; }
+  input[type="checkbox"] { width: 18px; height: 18px; accent-color: #1e8e3e; vertical-align: middle; }
+  button { font: inherit; font-size: 13px; padding: 6px 12px; min-height: 32px; border-radius: 6px;
+           border: 1px solid #1976d2; background: #1976d2; color: #fff; cursor: pointer; }
+  button.ghost { background: #fff; color: #1976d2; }
+  button:disabled { opacity: 0.6; cursor: default; }
+  .region { border: 1px solid #bbb; border-radius: 8px; padding: 10px 14px; margin: 10px 0; }
+  .region h3 { display: flex; gap: 8px; align-items: center; }
+  .region h3 .code { color: #777; font-size: 12px; font-weight: 400; }
+  .region h3 button { margin-left: auto; }
+  .slot { border-top: 1px dashed #ccc; padding: 8px 0 4px; }
+  .slotTitle { display: flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 600; }
+  .slotVals { font-size: 13px; margin: 4px 0; }
+  .slotVals .k { color: #777; }
+  .slotVals .gap { margin-left: 14px; }
+  .slotVals .val { font-weight: 600; }
+  .slotVals .none { color: #999; }
+  .slotActions { display: flex; gap: 8px; margin-top: 4px; }
+  .badge { display: inline-block; font-size: 11px; line-height: 1; padding: 3px 5px;
+           border-radius: 3px; background: #eef; border: 1px solid #99c; color: #336; }
+  .badge.pageOv { background: #fff4e0; border-color: #e0b060; color: #7a5200; margin-left: 4px; }
+  .famList { max-height: 320px; overflow: auto; border: 1px solid #ccc; border-radius: 6px; margin: 8px 0; }
+  button.fam { display: flex; gap: 6px; align-items: center; width: 100%; border: 0;
+               border-bottom: 1px solid #eee; background: #fff; color: #222; border-radius: 0; text-align: left; }
+  button.fam:last-child { border-bottom: 0; }
+  button.fam:hover { background: #f2f6ff; }
+  .famName { flex: 1 1 auto; overflow-wrap: anywhere; }
+  .pickerActions { display: flex; gap: 8px; justify-content: flex-end; }
+  dialog { border: 1px solid #999; border-radius: 10px; padding: 16px 18px; max-width: 480px; width: 90%; }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
 </style>
 </head>
 <body>
 <div id="banner">桌面配置器探针：localhost 可达</div>
-<h1>DeckyFontPicker 桌面配置器（探针）</h1>
-<p class="muted">本页为只读探针：验证 Steam 桌面模式浏览器能否直连插件 FontServer（127.0.0.1）。无任何编辑功能。</p>
+<h1>DeckyFontPicker 桌面配置器（分区注入编辑器）</h1>
+<p class="muted">改动即时生效：每次提交成功后页面按响应自动刷新，无需手动重载；字体短暂回退会在重注入后自愈。仅建议在桌面模式浏览器打开，改完回大屏查看。</p>
 
 <h2>环境</h2>
 <p class="muted" id="env">UA 读取中…</p>
@@ -1227,57 +1297,292 @@ _DESKTOP_CONFIG_HTML = """<!doctype html>
 <h2>第二重可达性证明（/config/api/state）</h2>
 <p id="apiState" class="muted">请求中…</p>
 
-<h2>区域状态（只读，全局作用域）</h2>
-<table id="regionTable">
-  <thead><tr><th>区域</th><th>latin 声明</th><th>latin 生效</th><th>cjk 声明</th><th>cjk 生效</th><th>继承目标</th></tr></thead>
-  <tbody></tbody>
-</table>
+<form id="controls">
+  <fieldset>
+    <legend>主开关</legend>
+    <input type="checkbox" id="regionMode">
+    <label for="regionMode">区域模式（关闭 = 兼容模式，1.4.x 现行为）</label>
+  </fieldset>
+  <fieldset>
+    <legend>编辑作用域</legend>
+    <label for="scope">作用域</label>
+    <select id="scope">
+      <option value="global">全局（所有页面缺省）</option>
+      <option value="main">主界面（main）</option>
+      <option value="menu">菜单（menu）</option>
+      <option value="qam">快速访问菜单（qam）</option>
+      <option value="toast">弹窗通知（toast）</option>
+    </select>
+    <button type="button" id="resetPage" hidden>重置本页全部覆盖</button>
+    <p class="muted" id="gridCaption"></p>
+  </fieldset>
+</form>
+<p id="status" role="status" aria-live="polite" class="ok"></p>
+<p id="errbox" role="alert" class="err"></p>
+
+<h2>区域槽位（5 区域 × latin/cjk）</h2>
+<div id="grid"></div>
 <p class="muted" id="regionMeta"></p>
+
+<dialog id="picker" aria-labelledby="pickerTitle">
+  <h2 id="pickerTitle">选择字体族</h2>
+  <p class="muted" id="pickerSlotName"></p>
+  <search>
+    <form id="pickerSearchForm">
+      <label for="pickerSearch">搜索字体族</label>
+      <input type="search" id="pickerSearch" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="如：Noto Sans CJK">
+    </form>
+  </search>
+  <div id="pickerList" class="famList"></div>
+  <p class="muted" id="pickerCount"></p>
+  <div class="pickerActions">
+    <button type="button" id="pickerClear">清除此槽（回继承）</button>
+    <button type="button" id="pickerClose">关闭</button>
+  </div>
+</dialog>
 
 <script>
 (function () {
   "use strict";
   var qs = new URLSearchParams(location.search);
   var token = qs.get("token") || "";
+  var REGION_LABELS = { heading: "标题", body: "正文", secondary: "次要文本", control: "控件", emphasis: "强调" };
+  var PAGE_LABELS = { main: "主界面", menu: "菜单", qam: "快速访问菜单", toast: "弹窗通知" };
+  var SCRIPT_LABELS = { latin: "西文 latin", cjk: "中日韩 cjk" };
+  var latest = null;     // 最新状态矩阵：初始 GET 或任一 POST 的响应 payload
+  var scope = "global";  // 当前编辑作用域：global | main | menu | qam | toast
+  var pickerCtx = null;  // 族选择器目标槽 {region, script}
+  var busy = false;      // 防双击连发
 
   function el(id) { return document.getElementById(id); }
-  function setMsg(id, text, cls) { var n = el(id); if (n) { n.textContent = text; n.className = cls || "muted"; } }
+  function node(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;  // XSS 红线：一律 textContent
+    return n;
+  }
   function api(name) { return "/config/api/" + name + "?token=" + encodeURIComponent(token); }
+  function setMsg(id, text, cls) { var n = el(id); if (n) { n.textContent = text; n.className = cls || "muted"; } }
+  function setStatus(text) { setMsg("status", text || "", text ? "ok" : "ok"); if (!text) el("status").textContent = ""; }
+  function setErr(text) { el("errbox").textContent = text || ""; if (text) setStatus(""); }
+  function regionLabel(rid) { return REGION_LABELS[rid] || rid; }
+  function scopeLabel(sc) { return sc === "global" ? "全局" : ((PAGE_LABELS[sc] || sc) + "（" + sc + "）"); }
 
-  // 环境：UA 本地即取（不依赖 API）；region mode / registry_version 随 state 一起补全
-  el("env").textContent = "UA：" + navigator.userAgent;
+  // ---- 渲染 -------------------------------------------------------------- //
 
-  function renderState(data) {
+  function rowsFor(sc) {
+    if (!latest) return [];
+    if (sc === "global") return latest.regions || [];
+    var pr = latest.page_regions || {};
+    return pr[sc] || [];
+  }
+
+  function renderAll(data) {
+    latest = data;
     var regionBlock = data.region || {};
-    setMsg("apiState", "API 可达：/config/api/state 返回 200（ok=" + data.ok +
-      "，regions=" + (data.regions || []).length +
-      "，families=" + (data.families || []).length + "）", "ok");
+    el("regionMode").checked = regionBlock.mode === true;
     el("regionMeta").textContent = "region mode=" + regionBlock.mode +
       "，registry_version=" + regionBlock.registry_version +
       "，schema_version=" + regionBlock.schema_version +
       "，FontServer 端口=" + (data.server && data.server.port);
-    var tbody = el("regionTable").getElementsByTagName("tbody")[0];
-    tbody.textContent = "";
-    var rows = data.regions || [];
-    for (var i = 0; i < rows.length; i++) {
-      var r = rows[i];
-      var cells = [
-        r.region,
-        r.declared.latin == null ? "（未设置）" : r.declared.latin,
-        r.effective.latin == null ? "Steam 原生" : r.effective.latin,
-        r.declared.cjk == null ? "（未设置）" : r.declared.cjk,
-        r.effective.cjk == null ? "Steam 原生" : r.effective.cjk,
-        r.declared.inherit || "—"
-      ];
-      var tr = document.createElement("tr");
-      for (var c = 0; c < cells.length; c++) {
-        var td = document.createElement("td");
-        td.textContent = cells[c];
-        tr.appendChild(td);
-      }
-      tbody.appendChild(tr);
-    }
+    renderGrid();
   }
+
+  function renderGrid() {
+    var grid = el("grid");
+    grid.textContent = "";
+    var rows = rowsFor(scope);
+    for (var i = 0; i < rows.length; i++) grid.appendChild(regionCard(rows[i]));
+    el("resetPage").hidden = (scope === "global");
+    el("gridCaption").textContent = "当前作用域：" + scopeLabel(scope) +
+      (scope === "global" ? "（四个页面缺省继承此配置）" : "（只覆盖该页，未设置的槽继承全局）");
+  }
+
+  function regionCard(row) {
+    var rid = row.region;
+    var card = node("section", "region");
+    var h = node("h3", null, regionLabel(rid));
+    h.appendChild(node("span", "code", "（" + rid + "）"));
+    var resetBtn = node("button", "ghost", "重置此区域");
+    resetBtn.type = "button";
+    resetBtn.appendChild(node("span", "vh", " " + regionLabel(rid)));
+    resetBtn.addEventListener("click", function () {
+      var payload = { region: rid };
+      if (scope !== "global") payload.page = scope;
+      post("reset_region", payload, resetBtn, "已重置区域 " + regionLabel(rid) + "（" + scopeLabel(scope) + "）");
+    });
+    h.appendChild(resetBtn);
+    card.appendChild(h);
+    card.appendChild(slotBox(row, rid, "latin"));
+    card.appendChild(slotBox(row, rid, "cjk"));
+    return card;
+  }
+
+  function slotBox(row, rid, script) {
+    var declared = row.declared ? row.declared[script] : null;
+    var effective = row.effective ? row.effective[script] : null;
+    var box = node("div", "slot");
+    var title = node("div", "slotTitle");
+    title.appendChild(node("span", "slotName", SCRIPT_LABELS[script]));
+    if (scope !== "global" && declared != null) {
+      title.appendChild(node("span", "badge pageOv", "本页覆盖"));
+    }
+    box.appendChild(title);
+    var line = node("div", "slotVals");
+    line.appendChild(node("span", "k", "声明："));
+    line.appendChild(node("span", declared == null ? "none" : "val",
+      declared == null ? "未设置（继承）" : declared));
+    line.appendChild(node("span", "k gap", "生效："));
+    line.appendChild(node("span", "val", effective == null ? "Steam 原生" : effective));
+    box.appendChild(line);
+
+    var actions = node("div", "slotActions");
+    var pick = node("button", null, "更换字体");
+    pick.type = "button";
+    pick.appendChild(node("span", "vh", " " + regionLabel(rid) + "·" + script));
+    pick.addEventListener("click", function () { openPicker(rid, script); });
+    actions.appendChild(pick);
+    var clear = node("button", "ghost", "清除");
+    clear.type = "button";
+    clear.appendChild(node("span", "vh", " " + regionLabel(rid) + "·" + script));
+    clear.hidden = (declared == null);  // 无声明值就没有可清的覆盖
+    clear.addEventListener("click", function () {
+      var payload = { region: rid, script: script, family: null };
+      if (scope !== "global") payload.page = scope;
+      post("set_region_font", payload, clear,
+        "已清除 " + regionLabel(rid) + "·" + SCRIPT_LABELS[script] + "（" + scopeLabel(scope) + "）");
+    });
+    actions.appendChild(clear);
+    box.appendChild(actions);
+    return box;
+  }
+
+  // ---- 族选择器（原生 <dialog>：焦点圈定 / Esc 关闭 / 顶层渲染内置） ---- //
+
+  function openPicker(rid, script) {
+    pickerCtx = { region: rid, script: script };
+    el("pickerSlotName").textContent = "目标槽位：" + regionLabel(rid) + "·" + SCRIPT_LABELS[script] +
+      "（" + scopeLabel(scope) + "）";
+    el("pickerSearch").value = "";
+    renderPickerList("");
+    var dlg = el("picker");
+    if (!dlg.open) dlg.showModal();
+    el("pickerSearch").focus();
+  }
+
+  function renderPickerList(filter) {
+    var list = el("pickerList");
+    list.textContent = "";
+    var fams = (latest && latest.families) || [];
+    var f = (filter || "").toLowerCase();
+    var shown = 0;
+    for (var i = 0; i < fams.length; i++) {
+      var fam = fams[i];
+      if (f && String(fam.family).toLowerCase().indexOf(f) < 0) continue;
+      shown++;
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fam";
+      btn.appendChild(node("span", "famName", fam.family));
+      if (fam.zh) btn.appendChild(node("span", "badge", "中"));
+      if (fam.ja) btn.appendChild(node("span", "badge", "日"));
+      if (fam.ko) btn.appendChild(node("span", "badge", "韩"));
+      btn.addEventListener("click", function (ev) { pickFamily(ev.currentTarget); });
+      list.appendChild(btn);
+    }
+    el("pickerCount").textContent = "共 " + shown + " / " + fams.length + " 个字体族（徽章：中 / 日 / 韩 = 该族有对应语言字形）";
+    if (!shown) list.appendChild(node("p", "muted", "没有匹配「" + filter + "」的字体族"));
+  }
+
+  function pickFamily(btn) {
+    if (!pickerCtx || !btn) return;
+    var family = btn.getElementsByClassName("famName")[0].textContent;
+    var payload = { region: pickerCtx.region, script: pickerCtx.script, family: family };
+    if (scope !== "global") payload.page = scope;
+    post("set_region_font", payload, null,
+      "已设置 " + regionLabel(pickerCtx.region) + "·" + SCRIPT_LABELS[pickerCtx.script] +
+      " = " + family + "（" + scopeLabel(scope) + "）");
+    closePicker();
+  }
+
+  function closePicker() {
+    var dlg = el("picker");
+    if (dlg.open) dlg.close();
+    pickerCtx = null;
+  }
+
+  // ---- 写请求：JSON.stringify + application/json；成功即用响应重渲染 ---- //
+
+  function post(name, payload, opt_btn, okMsg) {
+    if (busy) return;
+    busy = true;
+    if (opt_btn) opt_btn.disabled = true;
+    fetch(api(name), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (res) {
+      return res.text().then(function (txt) { return { status: res.status, txt: txt }; });
+    }).then(function (r) {
+      var data = null;
+      try { data = JSON.parse(r.txt); } catch (e) { /* 非 JSON 响应（如网关层错误页） */ }
+      if (data && data.error) {
+        // 失败红字提示响应原文。以 error 键在场判失败：pre.2 既有 RPC 拒绝返回
+        // {"ok": false, ..., **payload} 会被 payload 的 ok:true 覆盖（面板 call()
+        // 同款按 error 文本判定的口径），这里不改 RPC 语义、同口径消费。
+        setErr("失败（HTTP " + r.status + "）：" + data.error);
+        if (latest) el("regionMode").checked = latest.region ? latest.region.mode === true : false;
+      } else if (data && data.ok === true) {
+        renderAll(data);       // 即时生效：响应统一带最新状态矩阵
+        setErr("");
+        setStatus(okMsg || "已生效");
+      } else {
+        setErr("失败：HTTP " + r.status);
+        if (latest) el("regionMode").checked = latest.region ? latest.region.mode === true : false;
+      }
+    }).catch(function (e) {
+      setErr("请求失败：" + e);
+      if (latest) el("regionMode").checked = latest.region ? latest.region.mode === true : false;
+    }).then(function () {
+      busy = false;
+      if (opt_btn) opt_btn.disabled = false;
+    });
+  }
+
+  // ---- 控件接线 ----------------------------------------------------------- //
+
+  el("env").textContent = "UA：" + navigator.userAgent;
+
+  el("scope").addEventListener("change", function () {
+    scope = this.value;
+    renderGrid();
+    setErr("");
+    setStatus("");
+  });
+
+  el("regionMode").addEventListener("change", function () {
+    post("set_region_mode", { enabled: this.checked }, null,
+      this.checked ? "区域模式已开启" : "已切回兼容模式");
+  });
+
+  el("resetPage").addEventListener("click", function () {
+    if (scope === "global") return;
+    post("reset_region_page", { page: scope }, el("resetPage"),
+      "已重置 " + scopeLabel(scope) + " 页全部覆盖");
+  });
+
+  el("pickerSearchForm").addEventListener("submit", function (e) { e.preventDefault(); });
+  el("pickerSearch").addEventListener("input", function () { renderPickerList(this.value); });
+  el("pickerClose").addEventListener("click", closePicker);
+  el("picker").addEventListener("close", function () { pickerCtx = null; });
+  el("pickerClear").addEventListener("click", function () {
+    if (!pickerCtx) return;
+    var payload = { region: pickerCtx.region, script: pickerCtx.script, family: null };
+    if (scope !== "global") payload.page = scope;
+    post("set_region_font", payload, el("pickerClear"),
+      "已清除槽位字体（" + scopeLabel(scope) + "）");
+    closePicker();
+  });
 
   // 第二重可达性证明：页面能打开只证明 FontServer 本身可达；这条 fetch 再独立
   // 证明 /config/api/state（含线程桥）在同源浏览器里也可达。两条链路互不依赖。
@@ -1286,7 +1591,10 @@ _DESKTOP_CONFIG_HTML = """<!doctype html>
     return res.json();
   }).then(function (data) {
     if (!data || data.ok !== true) throw new Error((data && data.error) || "state ok != true");
-    renderState(data);
+    setMsg("apiState", "API 可达：/config/api/state 返回 200（ok=" + data.ok +
+      "，regions=" + (data.regions || []).length +
+      "，families=" + (data.families || []).length + "）", "ok");
+    renderAll(data);
   }).catch(function (e) {
     setMsg("apiState", "API 不可达：/config/api/state 请求失败：" + e, "err");
   });
@@ -1298,13 +1606,26 @@ _DESKTOP_CONFIG_HTML = """<!doctype html>
 
 
 class FontServer:
-    """只绑 127.0.0.1，随机端口 + 随机 token 前缀，仅提供已注册的字体文件。
+    """只绑 127.0.0.1，仅提供已注册的字体文件 + 桌面配置器 /config 路由组。
 
-    探针（1.6.0-prerelease）：同一服务加一组只读 /config 路由（桌面配置器）——
-    鉴权复用 self.token（与字体 URL 同一令牌，同源派生），desktop_config 开关关时
-    整组路由 404。线程桥：_bridge 由插件事件循环一侧注入（_bridge_call），
-    /config/api/state 经它把 _payload 调度回插件循环，绝不跨线程直接碰 asyncio 对象。
-    探针零编辑功能：组内没有任何 POST 路由（POST 一律 405）。"""
+    端口（1.6.0-pre.3 范围 C）：启动先试固定默认端口 DESKTOP_CONFIG_DEFAULT_PORT，
+    被占回落随机（pre.2 行为）；payload 的 URL 行如实显示实际端口。
+    token（范围 C）：单 token 同源机制（字体 URL 与 /config 组共用）——实例属性
+    优先，无则取 state 持久键 DESKTOP_CONFIG_TOKEN_KEY（重启复用 → URL 跨重启
+    稳定可收藏），启动时未存则生成并落盘（原子写）；读失败重掷，绝不崩启动。
+    /config 路由组：desktop_config 开关关时整组 404；只读端点 GET 页面 + state；
+    写端点 4 条 POST（_CONFIG_POST_ROUTES）经线程桥转发既有 RPC，循环未就绪 →
+    503，绝不跨线程直接碰 asyncio 对象，绝不兜底直调写 state。"""
+
+    # 写路由表（范围 A）：POST 路径 → 既有 RPC 名。body/参数校验 100% 依赖 RPC
+    # 内既有归一化（_norm_region_font_name / region/page 枚举），路由层只做
+    # 「JSON 可解析 + 必填键在场」；组内其它路径的 POST 一律 405（pre.2 口径）。
+    _CONFIG_POST_ROUTES = {
+        "/config/api/set_region_font": "set_region_font",
+        "/config/api/reset_region": "reset_region",
+        "/config/api/reset_region_page": "reset_region_page",
+        "/config/api/set_region_mode": "set_region_mode",
+    }
 
     def __init__(self):
         self._httpd = None
@@ -1348,12 +1669,26 @@ class FontServer:
                 self._serve(False)
 
             def do_POST(self):
-                # 探针：仅 /config 整组交给 _serve_config（组内无 POST 路由 → 一律 405）；
-                # 其余路径维持基线行为（BaseHTTPRequestHandler 缺省 501 Unsupported
-                # method），字体路径的 POST 语义与探针前完全一致。
+                # /config 整组交给 _serve_config（写路由组经线程桥转发既有 RPC；
+                # 组内未知 POST 路径一律 405）。其余路径维持基线行为
+                #（BaseHTTPRequestHandler 缺省 501 Unsupported method），字体路径的
+                # POST 语义与探针前完全一致。
                 path = self.path.split("?")[0]
                 if path == "/config" or path.startswith("/config/"):
-                    length = int(self.headers.get("Content-Length") or 0)
+                    try:
+                        length = int(self.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        length = 0
+                    if length > CONFIG_API_BODY_LIMIT:
+                        # body 大小上限（范围 A / §6 P3-a 顺手修 pre.2 的无上限读体）：
+                        # 64KB，超限 413 且不再读体、直接断开（免得超大 body 挂住线程）
+                        self.send_response(413)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Content-Length", "0")
+                        self.send_header("Connection", "close")
+                        self.close_connection = True
+                        self.end_headers()
+                        return
                     body = self.rfile.read(length) if length > 0 else b""
                     owner._serve_config(self, self.path, False, body)
                     return
@@ -1367,7 +1702,6 @@ class FontServer:
                     owner._serve_config(self, self.path, head_only)
                     return
                 prefix = f"/f/{owner.token}/"
-                path = self.path.split("?")[0]
                 if not path.startswith(prefix):
                     self.send_response(404)
                     self._cors()
@@ -1408,14 +1742,45 @@ class FontServer:
                 except (BrokenPipeError, ConnectionResetError):
                     pass
 
-        httpd = ThreadingHTTPServer((DECKY_HOST, 0), Handler)
+        # 固定默认端口优先（范围 C URL 稳定化：跨重启 URL 可收藏）；被占回落随机
+        # （pre.2 行为）。回落时 payload 的 config_url/server.port 如实显示实际端口。
+        try:
+            httpd = ThreadingHTTPServer((DECKY_HOST, DESKTOP_CONFIG_DEFAULT_PORT), Handler)
+        except OSError:
+            httpd = ThreadingHTTPServer((DECKY_HOST, 0), Handler)
+            log(f"固定端口 {DESKTOP_CONFIG_DEFAULT_PORT} 被占用，字体服务回落随机端口")
         httpd.daemon_threads = True
         self._httpd = httpd
         self.port = httpd.server_address[1]
-        self.token = secrets.token_urlsafe(12)
+        self.token = self._resolve_token()
         self._thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         self._thread.start()
         log(f"字体服务已启动 127.0.0.1:{self.port}")
+
+    def _resolve_token(self):
+        """启动期 token 解析（范围 C 持久化）：实例已有 → 复用（stop 会清实例
+        token，正常重启路径实例为空）；state 已存合法字符串 → 复用（URL 跨重启
+        稳定）；否则生成并经既有 write_state 原子落盘。state 损坏/读失败 → 重掷，
+        绝不因 token 读失败崩启动；落盘失败也只降级为「本进程内有效」。"""
+        if self.token:
+            return self.token
+        stored = None
+        try:
+            candidate = read_state().get(DESKTOP_CONFIG_TOKEN_KEY)
+            if isinstance(candidate, str) and candidate:
+                stored = candidate
+        except Exception:
+            stored = None  # state 损坏 → 重掷
+        if stored:
+            return stored
+        token = secrets.token_urlsafe(12)
+        try:
+            state = read_state()
+            state[DESKTOP_CONFIG_TOKEN_KEY] = token
+            write_state(state)
+        except Exception:
+            pass  # 落盘失败不崩启动：token 仍生效，仅跨重启不持久
+        return token
 
     def register(self, file_path, mime):
         if self._httpd is None:
@@ -1428,10 +1793,10 @@ class FontServer:
     # ---- 桌面配置器探针：/config 只读路由组 --------------------------------- #
 
     def _serve_config(self, handler, raw, head_only, post_body=None):
-        """/config 整组路由（探针）。判定顺序：开关关 → 404（端点不可见，token 不
-        参与）；开关开 → token 校验（与字体 URL 同一令牌，错/缺 → 403）；探针零
-        编辑功能 → 任何 POST 一律 405（/config/api/set 等编辑路由不存在）；最后按
-        路径分发两个只读 GET 端点（页面 + state）。"""
+        """/config 整组路由（1.6.0-pre.3）。判定顺序沿用 pre.2 骨架：开关关 → 404
+        （端点不可见，token 不参与）；开关开 → token 校验（与字体 URL 同一令牌，
+        错/缺 → 403）；再按方法/路径分发：POST 走写路由组（_serve_config_post，
+        未知 POST 路径维持 405），GET 打写路由 → 405，未知路径 → 404。"""
         def respond(code, body=b"", ctype="application/json; charset=utf-8"):
             handler.send_response(code)
             handler.send_header("Content-Type", ctype)
@@ -1454,32 +1819,136 @@ class FontServer:
             return
         query = parse_qs(urlsplit(raw).query)
         token = (query.get("token") or [None])[0]
-        # 鉴权：与字体 URL 同一令牌（同源派生）；错/缺一律 403
+        # 鉴权：与字体 URL 同一令牌（同源派生）；错/缺一律 403。403 语义（范围 C
+        # / §4 P3）：页面路径给极简 HTML 引导页（收藏 URL 失效 → 回面板重新复制），
+        # api 路径回 JSON（编辑器红字提示原文）。二者泄露面与 pre.2 的
+        # {"error":"token mismatch"} 等同，无新增泄露。
         if not isinstance(token, str) or self.token is None or \
                 not hmac.compare_digest(token, self.token):
-            respond(403, b'{"ok": false, "error": "token mismatch"}')
+            if raw.split("?")[0].startswith("/config/api/"):
+                respond(403, '{"ok": false, "error": "token mismatch: URL 已失效,请从插件面板重新复制"}'.encode("utf-8"))
+            else:
+                respond(403, _DESKTOP_CONFIG_403_HTML.encode("utf-8"), "text/html; charset=utf-8")
             return
         if post_body is not None:
-            # 探针无任何 POST 路由（含 /config/api/set）：编辑功能一律不提供
-            respond(405, b'{"ok": false, "error": "method not allowed"}')
+            # 写路由组（范围 A）：4 条 POST 端点经线程桥转发既有 RPC；组内未知
+            # POST 路径一律 405（pre.2 口径，无任何新增编辑面）。
+            self._serve_config_post(handler, raw, post_body, respond)
             return
         path = raw.split("?")[0]
         if path in ("/config", "/config/"):
             respond(200, _DESKTOP_CONFIG_HTML.encode("utf-8"), "text/html; charset=utf-8")
             return
         if path == "/config/api/state":
-            data = self._config_state()
+            # P3-b（pre.2 遗留顺手清）：_config_state 内部已有多层收敛，这里再包
+            # 一层兜底——任何漏网异常按 503 回，不让线程在半写响应上崩掉。
+            try:
+                data = self._config_state()
+            except Exception:
+                respond(503, b'{"ok": false, "error": "config state unavailable"}')
+                return
             respond(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+            return
+        if path in self._CONFIG_POST_ROUTES:
+            # GET 打写路由 → 405（写端点只收 POST）
+            respond(405, b'{"ok": false, "error": "method not allowed"}')
             return
         respond(404, b'{"ok": false, "error": "not found"}')
 
+    def _serve_config_post(self, handler, raw, post_body, respond):
+        """写路由组（范围 A）：4 条 POST 端点逐字转发既有 RPC（经 _bridge_call /
+        run_coroutine_threadsafe 调度回插件循环）。红线：
+        - 写请求禁止兜底直调——循环未就绪 / 桥返回 None → 503
+          {"ok":false,"error":"plugin loop not ready"}，绝不绕桥写 state；
+        - bridge future 超时 30s，超时按 503 回，不悬挂；
+        - body 解析失败 / 必填键缺 → 400；值校验 100% 依赖 RPC 内既有归一化，
+          路由层不新开校验（未知 region/page/family 由 RPC 拒绝，照常 200 回
+          ok:false payload，与面板 call() 同构）；
+        - 成功 200 JSON：RPC 结果 + 最新状态矩阵（_config_state 与面板 _payload
+          同构的超集），前端一次 POST 即拿到新状态（范围 B「即时生效」数据源）。"""
+        path = raw.split("?")[0]
+        rpc_name = self._CONFIG_POST_ROUTES.get(path)
+        if rpc_name is None:
+            respond(405, b'{"ok": false, "error": "method not allowed"}')
+            return
+        try:
+            doc = json.loads(post_body.decode("utf-8")) if post_body else None
+        except (UnicodeDecodeError, ValueError):
+            respond(400, b'{"ok": false, "error": "invalid JSON body"}')
+            return
+        if not isinstance(doc, dict):
+            respond(400, b'{"ok": false, "error": "body must be a JSON object"}')
+            return
+        # 必填键在场性检查（只查「有没有」，不查「值对不对」）；page 可省 = 全局
+        required = {
+            "set_region_font": ("region", "script", "family"),
+            "reset_region": ("region",),
+            "reset_region_page": ("page",),
+            "set_region_mode": ("enabled",),
+        }[rpc_name]
+        missing = [k for k in required if k not in doc]
+        if missing:
+            respond(400, json.dumps(
+                {"ok": False, "error": f"缺少必填参数: {', '.join(missing)}"},
+                ensure_ascii=False).encode("utf-8"))
+            return
+        plugin = self._plugin
+        bridge = self._bridge
+        if plugin is None or bridge is None:
+            respond(503, b'{"ok": false, "error": "plugin loop not ready"}')
+            return
+        if rpc_name == "set_region_font":
+            coro = plugin.set_region_font(doc.get("region"), doc.get("script"),
+                                          doc.get("family"), doc.get("page"))
+        elif rpc_name == "reset_region":
+            coro = plugin.reset_region(doc.get("region"), doc.get("page"))
+        elif rpc_name == "reset_region_page":
+            coro = plugin.reset_region_page(doc.get("page"))
+        else:
+            coro = plugin.set_region_mode(doc.get("enabled"))
+        try:
+            future = bridge(coro)  # 只构造协程对象，调度全在插件循环线程
+        except Exception:
+            future = None
+        if future is None:
+            coro.close()  # 未被调度的协程显式关闭，避免 "never awaited" 告警
+            respond(503, b'{"ok": false, "error": "plugin loop not ready"}')
+            return
+        try:
+            result = future.result(timeout=30)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            respond(503, b'{"ok": false, "error": "plugin loop not ready"}')
+            return
+        except Exception as exc:
+            # RPC 设计上全部收敛成 ok:False dict 不抛；到这里属于插件侧意外，
+            # 按 503 回原文，绝不悬挂
+            respond(503, json.dumps(
+                {"ok": False, "error": f"plugin rpc failed: {exc}"},
+                ensure_ascii=False).encode("utf-8"))
+            return
+        if not isinstance(result, dict):
+            respond(503, b'{"ok": false, "error": "plugin loop not ready"}')
+            return
+        try:
+            extras = self._config_state()
+        except Exception:
+            extras = {}
+        data = {**extras, **result}  # RPC 结果键后置覆盖（ok/error/region 等以结果为准）
+        respond(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
     def _config_state(self):
-        """/config/api/state（探针只读）：region payload 契约 + 5 区域声明/生效值
-        + capability 族清单。_payload 经线程桥在插件事件循环上执行（插件循环侧注入
-        的 _bridge_call / run_coroutine_threadsafe）；循环未就绪（_main 未跑或已关）
-        时兜底直调——_payload 本体是纯读实现（读 state 文件 + 内存快照），直调安全。
-        其余取数同步实现：normalize / resolve 全是纯函数；_family_map 自带双检锁，
-        线程安全。"""
+        """/config/api/state（只读）：region payload 契约 + 全局/每页 5 区域声明/
+        生效值矩阵 + capability 族清单。_payload 经线程桥在插件事件循环上执行
+        （插件循环侧注入的 _bridge_call / run_coroutine_threadsafe）；循环未就绪
+        （_main 未跑或已关）时兜底直调——_payload 本体是纯读实现（读 state 文件 +
+        内存快照），直调安全。其余取数同步实现：normalize / resolve 全是纯函数；
+        _family_map 自带双检锁，线程安全。
+        page_regions（1.6.0-pre.3 范围 B）：每页 5 区域的声明/生效矩阵，声明值取
+        该页覆盖槽（未覆盖 = None = 继承全局），生效值经 resolve_region_font 按
+        「页覆盖 → 全局 → 继承链 → 全局 body」解析——编辑器据此渲染 page 作用域，
+        不在前端复刻解析逻辑。写路由响应同样合入这两块矩阵（一次 POST 即拿到
+        新状态，前端无需二次 GET）。"""
         plugin = self._plugin
         payload = None
         bridge = self._bridge
@@ -1519,6 +1988,23 @@ class FontServer:
                              "inherit": slot.get("inherit")},
                 "effective": {"latin": eff_latin, "cjk": eff_cjk},
             })
+        pages_doc = doc.get("pages") if isinstance(doc, dict) else None
+        page_regions = {}
+        for pid in REGION_PAGES:
+            page_scope = pages_doc.get(pid) if isinstance(pages_doc, dict) else None
+            page_scope = page_scope if isinstance(page_scope, dict) else {}
+            rows = []
+            for rid in REGION_IDS:
+                slot = page_scope.get(rid) if isinstance(page_scope.get(rid), dict) else None
+                slot = slot if isinstance(slot, dict) else _region_slot_default(rid)
+                eff_latin, eff_cjk = resolve_region_font(rid, page_scope, global_profiles or {})
+                rows.append({
+                    "region": rid,
+                    "declared": {"latin": slot.get("latin"), "cjk": slot.get("cjk"),
+                                 "inherit": slot.get("inherit")},
+                    "effective": {"latin": eff_latin, "cjk": eff_cjk},
+                })
+            page_regions[pid] = rows
         families_out = [
             {"family": name, "zh": bool(v.get("zh")), "ja": bool(v.get("ja")), "ko": bool(v.get("ko"))}
             for name, v in sorted(cap.items())
@@ -1530,6 +2016,7 @@ class FontServer:
             "region_ids": list(REGION_IDS),
             "region_pages": list(REGION_PAGES),
             "regions": regions_out,
+            "page_regions": page_regions,
             "families": families_out,
             "server": {"running": self.running, "port": self.port},
         }
@@ -3250,6 +3737,30 @@ class Plugin:
         if value:
             self._server.start()  # 幂等：已启动则原样返回
         return plugin._payload()
+
+    async def refresh_desktop_config(self):
+        """刷新桌面配置页 URL（范围 C，面板「刷新配置页 URL」按钮的 RPC）：
+        ① 重启 FontServer——启动先重试固定端口（被占回落随机）；
+        ② 重掷 token 并持久化（state 键 desktop_config_token 原子写）；
+        ③ 自动触发 reapply——token 轮换使已注入 CSS 里的 /f/<旧token>/ 字体 URL
+        失效（字体短暂回退），且 stop() 清空资产注册表，重注入（复用既有 _apply
+        路径）后自愈并重新注册字体资产。返回最新面板 payload（config_url 已更新）。
+        此行为语义供面板按钮文案与发布说明：旧收藏 URL 失效（403 引导页），新
+        URL 从面板重新复制。"""
+        plugin = _bind(self)
+        state = read_state()
+        state.pop(DESKTOP_CONFIG_TOKEN_KEY, None)  # 重掷：先清持久 token，start() 重新生成并落盘
+        try:
+            write_state(state)
+        except Exception:
+            pass
+        self._server.stop()
+        self._server.start()
+        family = state.get("family")
+        if not _region_mode_on(state) and not family and not state.get("family_cjk"):
+            # 兼容模式且无任何槽位选择：没有已注入 CSS 可自愈，跳过重注入
+            return plugin._payload()
+        return await plugin._apply(family)  # 区域模式或任一槽位有选择：区域/兼容路径重注入
 
     def _bridge_call(self, coro):
         """FontServer 线程 → 插件事件循环桥（探针）：run_coroutine_threadsafe。
