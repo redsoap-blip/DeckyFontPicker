@@ -16,6 +16,7 @@
 from __future__ import annotations  # PEP 563：注解惰性化为字符串，永不运行期求值（TypedDict 类体注解与内建泛型注解均不再抬高解释器地板）
 
 import asyncio
+import bisect
 import concurrent.futures
 import hashlib
 import hmac
@@ -135,38 +136,20 @@ CACHE_EXTS = (".ttf", ".otf", ".woff", ".woff2")
 # 40 文件上限会把一部分挤出缓存、反复冷抽面）。字节上限默认 8MB，高级分区
 # 滑块可在 1-30MB 间调节，state 的 preview_cache_mb 为准。
 PREVIEW_CACHE_DEFAULT_MB = 8
-PREVIEW_CACHE_MAX_BYTES = 8 * 1024 * 1024
 # 区域模式缓存总量上限（修订 6）：区域满配保护（4 页 × 5 区域 × 双脚本 × 至多 3 字重
 # + 剔字产物）。沿 1.4.23 _norm_preview_cache_mb 的收敛口径，钳制范围 [16,512] MiB；
 # 文件数 LRU 保留之后若缓存目录 face 文件总字节仍超上限，从最旧的非保护文件开始删除
 # （保护集绝对保留，见 _prune_font_cache 的 max_bytes）。
 REGION_CACHE_MAX_MB = 96
 
-PREFERRED_CJK = [
-    "Noto Sans CJK SC",
-    "Noto Sans SC",
-    "Source Han Sans SC",
-    "Source Han Sans CN",
-    "Noto Sans CJK TC",
-    "Noto Sans CJK JP",
-    "WenQuanYi Micro Hei",
-    "WenQuanYi Zen Hei",
-    "Droid Sans Fallback",
-]
-
 EMOJI_FALLBACK = ["Twemoji", "Noto Color Emoji"]
 
 # 注入模式：只保留抽取嵌入（local() 按名引用已弃用）
 MODE_EXTRACT = "extract"
-# 内部 family 名：注入时用它承载 @font-face，重新注入时旧的会被整体替换。
-# 分槽注入用双族：西文槽挂 INTERNAL_FAMILY，CJK 槽挂 INTERNAL_FAMILY_CJK。
-# 兜底内部族：西文槽剔字且 CJK 槽空时，西文字体的完整版 face 以这个族名
-# 回填栈的 CJK 位置（@font-face 真绑定，不依赖按名系统字体解析）；
-# 文件与西文槽共用同一份，不新增缓存命名。
-# _build_css 一律引用这些常量（不写字面量）、payload 也从这里取，两处不会漂移。
-INTERNAL_FAMILY = "DeckyFontPicker"
-INTERNAL_FAMILY_CJK = "DeckyFontPicker-CJK"
-INTERNAL_FAMILY_FULL = "DeckyFontPicker-Full"
+# 兼容注入路径的内部族名（DeckyFontPicker / -CJK / -Full）已随 1.6.1 合并批删除；
+# pre.4 常驻化后区域路径用 DFP-<区域>-<脚本> 内部族（见 _region_internal_family），
+# 不再有兼容族常量。
+
 STEAM_UI_FONT = "Motiva Sans"  # Steam 自带 UI 字体（PUA 图标字形在其中）。改名时改这一处，
                                # 并同步前端 dist/index.js CSS 里的两处 Motiva Sans（该文件有互指注释）。
 
@@ -242,7 +225,6 @@ TOAST_WS_BACKOFF = (2.0, 5.0, 15.0, 30.0)  # websocket 断线重连退避，用�
 _LIVE = None  # 当前 Plugin 实例，供 Decky 以类为 self 回调时回落
 # UI 模式事件驱动的有界注入窗口：前端订阅 Steam 的 UI 模式变化（大屏 4 / 桌面 7），
 # 变化那一刻三个页面的文档都会销毁重建，只在这个时刻补注入；窗口之外后台完全静默。
-UI_MODE_BIG_PICTURE = 4
 UI_MODE_DESKTOP = 7
 WINDOW_DELAY = 2.0  # 模式切换后先等页面回调建完
 WINDOW_BACKOFF = (0.5, 1.0, 2.0, 4.0, 8.0)  # 单次窗口内的重试退避，用尽后按 8 s 继续
@@ -439,6 +421,9 @@ def _faces():
                 "ko": ko,
                 # fontconfig 的 lang（"zh-cn|en|ja" 这种），前端直接展示覆盖范围
                 "lang": parts[6].strip(),
+                # fontconfig charset 原始区间串：D 预检用它免 fontTools 进程内解析（与
+                # zh_extra 判定同源同列），缺失时（len(parts)<=8）为空串，预检走 fontTools 兜底
+                "charset": charset,
                 "zh_extra": zh_extra,
                 # fontconfig 的 spacing：90 = dual、100 = mono、110 = charcell 都按等宽处理
                 # （实测 JetBrains Mono、霞鹜文楷等宽 标的是 90）；0/其它 = 比例字体
@@ -573,6 +558,7 @@ class FaceDict(TypedDict, total=False):
     ja: bool  # lang 含日文
     ko: bool  # lang 含韩文
     lang: str  # fontconfig 的原始 lang 串（"zh-cn|en|ja" 这种）
+    charset: str  # fontconfig charset 原始区间串（"20-7e a0-ff …"），D 预检免 fontTools 解析用
     zh_extra: bool  # 非 zh 字体但 charset 带足量汉字（「含中文」类）
     mono: bool  # 等宽（fontconfig spacing 90/100/110 都算）
     collection: bool  # 是否 .ttc/.otc 集合（抽取嵌入需要 fontTools）
@@ -720,51 +706,6 @@ def _pick_faces(entry, prefer_zh=True) -> "tuple[FaceDict | None, FaceDict | Non
     if bold is not None and regular is not None and bold["file"] == regular["file"] and bold["index"] == regular["index"]:
         bold = None  # 同一个 face 不需要重复注册
     return regular, medium, bold
-
-
-def _pick_auto_cjk(families, family):
-    """现行为的自动 CJK 回退：PREFERRED_CJK 里第一个已安装且非自身的族，
-    兜底再挑任意一个 zh 族。返回 0 或 1 个族名的列表。"""
-    for name in PREFERRED_CJK:
-        if name in families and name != family:
-            return [name]
-    for name, entry in families.items():
-        if entry["zh"] and name != family:
-            return [name]
-    return []
-
-
-def _build_chain(families, family, has_zh):
-    """1.4.2 行为的回退链：所选字体不含中文时自动补一个已安装的 CJK 族，
-    再固定接 emoji 与通用回退。返回值不含内部族名。"""
-    chain = _pick_auto_cjk(families, family) if not has_zh else []
-    chain.extend(EMOJI_FALLBACK)
-    chain.extend(["system-ui", "sans-serif"])
-    return chain
-
-
-def _fallback_families(families, family, has_zh, split_on=False, cjk_family=None):
-    """主开关开时在现行为之上做分槽调整；关时逐字节等价于 1.4.2 的 _build_chain。
-
-    - 分槽开 + CJK 槽已选：中日韩字形由 DeckyFontPicker-CJK 内部族承担，不再自动补；
-    - 分槽开 + CJK 槽未选（跟随系统）：西文槽已剔字、不再覆盖 CJK，
-      无条件自动补一个 PREFERRED_CJK（剔字后 has_zh 的前提已不成立）；
-    - 分槽开（两种情况都）：追加 "Motiva Sans" —— Steam 自带字体（clientui.uifont），
-      PUA 图标字形打包在它里面，剔字掩码清掉 PUA 后图标由这里兜底；
-      Steam 改名时这里要跟着调整。
-    - 分槽开 + CJK 槽空 + 西文槽剔字时，_prepare_extract 会把这里的自动补族
-      替换为 INTERNAL_FAMILY_FULL 完整版 @font-face 回填（见该函数）。
-    """
-    if not split_on:
-        return _build_chain(families, family, has_zh)
-    if cjk_family:
-        chain = []
-    else:
-        chain = _pick_auto_cjk(families, family)
-    chain.append(STEAM_UI_FONT)
-    chain.extend(EMOJI_FALLBACK)
-    chain.extend(["system-ui", "sans-serif"])
-    return chain
 
 
 # --------------------------------------------------------------------------- #
@@ -1090,6 +1031,94 @@ def _prune_preview_cache(limit_bytes=None):
     return removed
 
 
+def _charset_has_sample_glyphs(charset_spec, family):
+    """纯区间判定：样张字符 ∪ 族名 是否命中 charset 里至少一个非空格码位。
+
+    数据源 = fontconfig charset（fc-list 第 9 列，_faces 已存进 face），与
+    fontTools 读 cmap 是同一覆盖事实的两种描述；纯集合运算微秒级，免去 50ms–2s
+    的进程内字体解析（GIL 持有会挤占事件循环与字体 HTTP 服务，真机卡顿主犯）。
+    返回 True=有样张字形 / False=无 / None=不可判定（charset 缺失或解析不出区间，
+    此时预检降级 fontTools 路径）。区间排序合并后逐样张码位二分，微秒级。
+    """
+    if not charset_spec:
+        return None
+    try:
+        ranges = _parse_charset(charset_spec)
+    except Exception:
+        return None
+    if not ranges:
+        return None
+    merged = []
+    for lo, hi in sorted(ranges):
+        if merged and lo <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+        else:
+            merged.append((lo, hi))
+    starts = [lo for lo, _ in merged]
+    for ch in set(PREVIEW_SAMPLE_CHARS + family):
+        cp = ord(ch)
+        if cp == 0x20:
+            continue
+        i = bisect.bisect_right(starts, cp) - 1
+        if i >= 0 and cp <= merged[i][1]:
+            return True
+    return False
+
+
+# 无样张字形字体的负缓存：键 (file, index) → 该 face 是否与样张字符集无交集。
+# 生命周期 = 插件进程，与预览子集缓存键 sha1(file#index#pv2) 的陈旧性语义一致：
+# 都不随字体文件中途变更而失效（进程内文件被替换的概率可忽略）。fail-open
+# （读取异常视为有字形）与 charset 纯区间路径的判定结果同样入缓存——同一 face
+# 反复判定没有意义。
+_PREVIEW_NO_GLYPH_FACES = {}
+
+
+class _NoSampleGlyphs(Exception):
+    """字体的 cmap 与「样张字符 + 族名」无交集：注定抽不出可用的样张子集。"""
+
+
+def _face_has_sample_glyphs(face, family):
+    """三级链判定 face 是否覆盖「样张字符 + 族名」中至少一个非空格码位。
+
+    ① 优先用 face["charset"]（fontconfig charset 区间串，_faces 已存进 face）做
+    纯区间判定——与 ② 读 cmap 是同一覆盖事实的两种描述，纯集合运算微秒级，免去
+    50ms–2s 的 fontTools 进程内解析（持 GIL 挤占同进程事件循环与字体 HTTP 服务，
+    真机 QAM/Home/MainMenu 打开卡顿主犯）；charset 缺失（旧 face dict / 裸 dict）
+    或解析不出区间时返回 None（不可判定），降级到 ②。② 读原始字体文件的 cmap
+    （fontTools lazy=True、仅 .ttc/.otc 传 fontNumber、close-in-finally），直接读
+    原始文件而不是子集 ttf：无字形时连子集都不必抽，也能拦下 1.4.23 遗留的空字形
+    woff2 缓存（检查先于缓存命中）。⚠️ 判据必须用「cmap/charset 与字符集的交集」，
+    「cmap 去掉空格后为空」只对子集产物成立——原始字体（如 Noto Music）cmap 里
+    另有一堆专用符号，与样张字符集照样无交集。③ ② 的读取异常一律视为有字形
+    （fail-open，走原有链路），不阻塞正常字体。负缓存键 (file, index) 与语义不变：
+    True=无字形 / False=有字形，fail-open 按 False（有字形）缓存；① 的判定结果
+    同样入缓存。"""
+    key = (face["file"], face["index"])
+    cached = _PREVIEW_NO_GLYPH_FACES.get(key)
+    if cached is not None:
+        return not cached
+    has = _charset_has_sample_glyphs(face.get("charset"), family)
+    if has is None:
+        charset = set(PREVIEW_SAMPLE_CHARS) | set(family)
+        has = True
+        try:
+            from fontTools.ttLib import TTFont
+            kwargs = {}
+            # 仅集合字体（.ttc/.otc）需要 face 序号，单文件字体传了反而多余
+            if os.path.splitext(face["file"])[1].lower() in COLLECTION_EXT:
+                kwargs["fontNumber"] = face["index"]
+            font = TTFont(face["file"], lazy=True, **kwargs)
+            try:
+                cmap = font.getBestCmap() or {}
+                has = any(cp != 0x20 and chr(cp) in charset for cp in cmap)
+            finally:
+                font.close()
+        except Exception:
+            has = True
+    _PREVIEW_NO_GLYPH_FACES[key] = not has
+    return has
+
+
 def _prepare_preview_face(family):
     """返回 (本地路径, MIME)：只含样张字符的极小子集，命中缓存直接复用。
 
@@ -1104,6 +1133,12 @@ def _prepare_preview_face(family):
     face = next((f for f in faces if f is not None), None)
     if face is None:
         return None
+
+    # 无样张字形检查放在 woff2 缓存命中之前：1.4.23 遗留的空字形 woff2
+    # （CEF 判定不可解析、FontFace.load() 报网络错误的那批）也永远不会再被返回。
+    if not _face_has_sample_glyphs(face, family):
+        log(f"预期失败：字体 {family!r} 不含样张字符（cmap 无样张码位），跳过子集与注册")
+        raise _NoSampleGlyphs(family)
 
     key = hashlib.sha1(
         (face["file"] + "#" + str(face["index"]) + "#pv2").encode("utf-8")
@@ -1232,7 +1267,7 @@ _DESKTOP_CONFIG_403_HTML = """<!doctype html>
 #      状态矩阵，无需手动刷新）；失败红字提示响应原文
 # XSS 红线：全部 textContent 渲染（族名来自 fc-list 可能含特殊字符），
 # 禁 innerHTML/insertAdjacentHTML；POST 一律 JSON.stringify + application/json。
-# 本 <style> 是浏览器侧样式，不是注入 CSS，与 _build_css 字节门禁无关。
+# 本 <style> 是浏览器侧样式，不是注入 CSS，不参与注入 CSS 字节门禁。
 # token 从页面 URL 查询参数带入；写请求禁止跨源（响应无 CORS 头 + token 必带）。
 # --------------------------------------------------------------------------- #
 _DESKTOP_CONFIG_HTML = """<!doctype html>
@@ -2391,7 +2426,7 @@ def _scan_uid(prefix):
 
 
 # --------------------------------------------------------------------------- #
-# 前置条件：抽取嵌入在需要 fontTools 时才强制校验
+# fontTools / brotli 探测（快照供 payload 提示行）
 # --------------------------------------------------------------------------- #
 
 _FT_CACHE = {"at": 0.0, "ok": False, "version": None, "brotli_ok": False}
@@ -2432,49 +2467,6 @@ def _fonttools_refresh(force=False):
         brotli_ok = False
     _FT_CACHE.update({"at": now, "ok": ok, "version": version, "brotli_ok": brotli_ok})
     return ok, version
-
-
-def _fonttools_status():
-    """只读模块级快照：这里不起进程、不落盘，面板读取一律走这条。"""
-    return _FT_CACHE["ok"], _FT_CACHE["version"]
-
-
-def _require_fonttools_if_needed(faces, subset_needed=False):
-    """抽取嵌入时，只有选中集合字体（.ttc/.otc）才强制要求 fontTools。
-
-    subset_needed：分槽注入的西文槽剔字要读 cmap 并跑 fontTools subset，
-    与是否集合字体无关，主开关开启时一律要求。
-    这个检查在 _prepare 里、拆卸旧样式之前执行，所以失败时旧 CSS 不会被拆掉。
-    .ttf/.otf/.woff2 这类单文件在不开剔字时不需要 fontTools，瘦版也能用。
-    """
-    need = [f for f in faces if f is not None and f.get("collection")]
-    reason = "collection"
-    if subset_needed and not need:
-        need = [f for f in faces if f is not None]
-        reason = "subset"
-    if not need:
-        return
-    ok, _version = _fonttools_status()
-    if ok:
-        return
-    name = os.path.basename(need[0]["file"])
-    if reason == "subset":
-        raise _KeyedError(
-            "err.fonttoolsSubset", [name],
-            message=(
-                f"分槽注入的西文剔字需要 fontTools，当前 Python（{_system_python()}）里没有。\n"
-                f"- 本次选的 {name} 需要剔除自带的 CJK/PUA 字形后再注入\n"
-                "- 换带 fontTools 的完整版，或关闭「按语言注入」后重试\n"
-            ),
-        )
-    raise _KeyedError(
-        "err.fonttoolsMissing", [name],
-        message=(
-            f"抽取嵌入需要 fontTools，当前 Python（{_system_python()}）里没有。\n"
-            f"- 本次选的 {name} 是 .ttc/.otc 集合，必须先抽出单个 face\n"
-            "- 换带 fontTools 的完整版，或改选 .ttf/.otf 单文件字体后重试\n"
-        ),
-    )
 
 
 # --------------------------------------------------------------------------- #
@@ -2626,7 +2618,7 @@ def _inject_status(state) -> tuple[str, str]:
 # --------------------------------------------------------------------------- #
 # 设计依据：task_plan_v160_region_20261120.md §5/§6/§8.2/§10 + 修订 1/2/3/4/6。
 # Phase 1 边界：本分区只放常量与纯函数，不读 state 文件、不碰 FontServer /
-# _prepare / _prepare_extract / _build_css / 前端与注入生命周期（Phase 2/3 接线）。
+# _prepare / 前端与注入生命周期（Phase 2/3 接线）。
 # 所有函数对入参只读，绝不原地修改，绝不抛异常吞配置（失败一律显式返回）。
 #
 # profiles 文档形状（设计 §5.4，本函数组的产出/输入约定）：
@@ -3249,10 +3241,10 @@ def region_cache_keep(profiles_resolved_count, base=CACHE_KEEP_FILES):
 # Region Profiles：区域模式运行时（Phase 2：字体准备 + CSS 合成 + 接线原语）
 # --------------------------------------------------------------------------- #
 # 设计依据：task_plan_v160_region_20261120.md §6/§7.3/§8 + 修订 1/3/4/6/7。
-# 边界（pre.4 常驻化）：区域路径是唯一运行时路径——兼容 CSS 构建器
-# （Plugin._build_css / _prepare_extract / _prepare_cjk_only）休眠保留、不再被
-# 运行时调用；区域 CSS 由 build_region_css 独立合成，与休眠的兼容 CSS 绝不同时
-# 叠加（设计 §6.4 / §13 末条）。全局 body 底座 = 面板兼容槽现读合成（方案 B）。
+# 边界（pre.4 常驻化）：区域路径是唯一运行时路径——兼容单/双槽 CSS 构建路径
+# 已随 1.6.1 合并批删除，不再存在；区域 CSS 由 build_region_css 独立合成，
+# 与兼容 CSS 绝不同时叠加（设计 §6.4 / §13 末条）。全局 body 底座 =
+# 面板兼容槽现读合成（方案 B）。
 # 本分区纯函数对入参只读、绝不原地修改；区域级失败一律降级 + note（修订 1/6/7），
 # 不抛异常打断整次准备。
 
@@ -3263,7 +3255,7 @@ def region_cache_keep(profiles_resolved_count, base=CACHE_KEEP_FILES):
 TITLE_WEIGHT_TIERS = (700, 900)
 
 # 区域模式回退链尾（§6.2「链尾 = 既有 fallback 词表」）：Motiva Sans 保留 Steam 自带
-# 的 PUA 图标字形，emoji 与通用回退与 _fallback_families 的分槽口径一致。
+# 的 PUA 图标字形，emoji 与通用回退与区域链尾口径一致。
 REGION_FALLBACK_CHAIN = (STEAM_UI_FONT,) + tuple(EMOJI_FALLBACK) + ("system-ui", "sans-serif")
 
 # 区域内部族命名（@font-face 真绑定，不依赖按名系统字体解析）：DFP-<区域>-<脚本>；
@@ -3723,7 +3715,7 @@ def build_region_css(page, resolved, registry=SELECTOR_REGISTRY_V1, chain_base=N
         value = "var(--dfp-font-body)" if region != "body" and parts == body_parts else ",".join(parts)
         var_lines.append(f"--dfp-font-{region}:{value}")
 
-    # ---- @font-face（按引用集合去重；format 映射与 _build_css 同表） ----
+    # ---- @font-face（按引用集合去重；format 映射唯一来源） ----
     fmt_of = {
         "font/woff2": "woff2",
         "font/woff": "woff",
@@ -3961,6 +3953,12 @@ class Plugin:
 
         try:
             pair = await asyncio.to_thread(_prepare_preview_face, family)
+        except _NoSampleGlyphs:
+            # 预期失败（如 Noto Music 等专用符号字体）：计入 fail 但注明非故障，
+            # 前端按 error_key 直接永久回退，不进重试通道
+            _stat(False, "预期失败：无样张字形")
+            return {"ok": False, "error": f"字体 {family} 不含样张字符，已用回退字体显示",
+                    "error_key": "err.noSampleGlyphs", "error_args": [family]}
         except Exception as exc:
             log(f"预览字体准备失败 {family!r}: {exc}")
             _stat(False, "prepare-exc")
@@ -4300,19 +4298,6 @@ class Plugin:
         family = plugin._family or state_now.get("family")
         return await plugin._apply(family)
 
-    async def _teardown_all(self):
-        """统一拆卸序列：取消动态注入任务、停注入窗口、移除全部样式并清内存态。
-        返回移除的样式条数。不停字体服务（重开开关选字时 register 会按需自起）。"""
-        plugin = _bind(self)
-        await plugin._cancel_dyn()
-        await plugin._stop_window()
-        removed = await plugin._remove_all()
-        plugin._css = None
-        plugin._css_pages = {}
-        plugin._family = None
-        plugin._detail = {}
-        return removed
-
     async def _clear_all_font_config(self, reason):
         """「清空字体注入」的清空实现（不改注入，只清 state + 落盘）。
 
@@ -4405,7 +4390,7 @@ class Plugin:
         清空范围（声明层，同 _clear_all_font_config）：兼容槽 + 全局 5 区域显式
         槽 + 4 页覆盖——pre.5 声明清理扩展，1.4.26 只有兼容槽。
 
-        注入生命周期（照抄 1.4.26：_teardown_all + 清记账 + 停服务）：
+        注入生命周期（_teardown_region_all + 清记账 + 字体服务常驻）：
         ① 拆卸：停弹窗监听 / 取消动态注入任务 / 停注入窗口 / _remove_all 移除
            全部已注入样式（main + qam + menu + toasts），清内存态（_css /
            _css_pages / _family / _detail）；
@@ -4599,8 +4584,8 @@ class Plugin:
         """把选中字体准备成一段 CSS。任何失败都直接抛异常，调用方尚未拆旧样式。
 
         pre.4 常驻化：永远走区域路径 _prepare_region——CSS 由 build_region_css
-        合成（4 页全覆盖）；兼容单/双槽路径（_prepare_extract/_prepare_cjk_only/
-        _build_css）休眠保留、不再被运行时调用（两模式不叠加，§6.4/§13）。
+        合成（4 页全覆盖）；兼容单/双槽 CSS 构建路径已随 1.6.1 合并批删除
+        （两模式不叠加，§6.4/§13）。
         全局 body 底座由 _prepare_region 从兼容槽现读合成（方案 B）：set_font /
         set_cjk_font 先写 state.family/family_cjk 再进本链，重注入即生效（静默
         无效洞闭合）。family/family_cjk 形参仅为兼容既有调用签名保留（区域路径
@@ -4726,252 +4711,6 @@ class Plugin:
             "zh": None,
         }
 
-    def _prepare_cjk_only(self, family_cjk, entry_cjk, synth_none):
-        """休眠:pre.4 常驻化后仅区域路径在用;删除 = 合并批(与 1.4.24 D 批 noSampleGlyphs 宿主迁移同做)。
-
-        只有中日韩槽、西文槽为空：中日韩字体单独作为主字体注入（不剔字、不回填）。
-
-        字体栈 = [中日韩内部族, Motiva Sans, system-ui, sans-serif]。Motiva Sans 保留
-        Steam 自带的 PUA 图标字形，与分槽路径的回退链一致。
-        """
-        reg, med, bold = _pick_faces(entry_cjk, prefer_zh=True)
-        _require_fonttools_if_needed([reg, med, bold])
-        faces = []
-        paths = []
-        details = {}
-        for face, weight, slot in ((reg, 400, "regular"), (med, 500, "medium"), (bold, 700, "bold")):
-            if face is None:
-                details[slot] = None
-                continue
-            path, mime = _ensure_font_file(face)
-            faces.append((self._server.register(path, mime), mime, weight))
-            paths.append(path)
-            details[slot] = {
-                "file": face["file"],
-                "index": face["index"],
-                "weight": face["weight"],
-                "extracted": face["collection"],
-                "mime": mime,
-                "bytes": os.path.getsize(path),
-                "stripped": False,
-            }
-        inuse = [p for p in paths if _is_cache_file(p)]
-        _prune_font_cache(inuse)
-        chain = [STEAM_UI_FONT, "system-ui", "sans-serif"]
-        css = self._build_css([], faces, [], chain, synth_none)
-        log(f"西文槽为空：仅注入中日韩槽字体 {family_cjk!r}（{len(faces)} 条字重声明）")
-        return {
-            "css": css,
-            # 西文槽为空：regular/medium/bold 留给西文，这里只放中日韩字体的信息
-            "regular": None,
-            "medium": None,
-            "bold": None,
-            "cjk": details,
-            "strip": {"done": False, "fallback": False},
-            "full_backfill": False,
-            "split": True,
-            "synth_none": synth_none,
-            "fallback": chain,
-            "zh": entry_cjk["zh"],
-        }
-
-    def _prepare_extract(self, family, entry, chain, split_on=False, family_cjk=None,
-                         entry_cjk=None, synth_none=False):
-        """休眠:pre.4 常驻化后仅区域路径在用;删除 = 合并批(与 1.4.24 D 批 noSampleGlyphs 宿主迁移同做)。
-
-        抽取 face 并生成 CSS。
-
-        - 主开关关：单槽 1.4.2 路径（zh 优先选面、不剔字、不注册 medium、
-          无 Motiva Sans / synthesis，回退链逐字节同旧版）；
-        - 主开关开：西文槽 prefer_zh=False + 方案 D 剔字（固定基础剔字掩码）
-          + medium 注册；CJK 槽保持 zh 优先与原抽取流程，不做子集化（实测无收益）。
-        """
-        regular, medium, bold = _pick_faces(entry, prefer_zh=not split_on)
-        # 集合字体 / 西文剔字才需要 fontTools；这一步在拆卸旧样式之前，失败时旧 CSS 不动
-        _require_fonttools_if_needed([regular, medium, bold], subset_needed=split_on)
-
-        # 西文槽：主开关开走剔字通路（_ensure_latin_file 内部已含失败回退），
-        # 关则与 1.4.2 完全一致
-        def latin_file(face):
-            if split_on:
-                return _ensure_latin_file(face)
-            path, mime = _ensure_font_file(face)
-            return path, mime, False, False
-
-        def face_info(face, path, mime, stripped=False):
-            return {
-                "file": face["file"],
-                "index": face["index"],
-                "weight": face["weight"],
-                "extracted": face["collection"],
-                "mime": mime,
-                "bytes": os.path.getsize(path),
-                # 方案 D：该 face 是否以剔字产物注入（仅西文槽可能出现 True）
-                "stripped": stripped,
-            }
-
-        reg_path, reg_mime, reg_stripped, reg_failed = latin_file(regular)
-        reg_url = self._server.register(reg_path, reg_mime)
-        latin_faces = [(reg_url, reg_mime, 400)]
-
-        medium_used = medium if split_on else None
-        medium_path = medium_mime = None
-        med_url = None
-        med_stripped = med_failed = False
-        if medium_used is not None:
-            medium_path, medium_mime, med_stripped, med_failed = latin_file(medium_used)
-            med_url = self._server.register(medium_path, medium_mime)
-            latin_faces.append((med_url, medium_mime, 500))
-
-        bold_path = bold_mime = None
-        bold_url = None
-        bold_stripped = bold_failed = False
-        if bold is not None:
-            bold_path, bold_mime, bold_stripped, bold_failed = latin_file(bold)
-            bold_url = self._server.register(bold_path, bold_mime)
-            latin_faces.append((bold_url, bold_mime, 700))
-        strip_done = reg_stripped or med_stripped or bold_stripped
-        strip_failed = reg_failed or med_failed or bold_failed
-
-        # CJK 槽：不做子集化，保持 1.4.2 的选面（zh 优先）与抽取流程
-        cjk_detail = None
-        cjk_faces = []
-        cjk_paths = ()
-        if split_on and entry_cjk is not None:
-            cjk_reg, cjk_med, cjk_bold = _pick_faces(entry_cjk, prefer_zh=True)
-            _require_fonttools_if_needed([cjk_reg, cjk_med, cjk_bold])
-            cr_path, cr_mime = _ensure_font_file(cjk_reg)
-            cr_url = self._server.register(cr_path, cr_mime)
-            cjk_faces.append((cr_url, cr_mime, 400))
-            cm_path = cm_mime = None
-            cb_path = cb_mime = None
-            if cjk_med is not None:
-                cm_path, cm_mime = _ensure_font_file(cjk_med)
-                cjk_faces.append((self._server.register(cm_path, cm_mime), cm_mime, 500))
-            if cjk_bold is not None:
-                cb_path, cb_mime = _ensure_font_file(cjk_bold)
-                cjk_faces.append((self._server.register(cb_path, cb_mime), cb_mime, 700))
-            cjk_detail = {
-                "regular": face_info(cjk_reg, cr_path, cr_mime),
-                "medium": face_info(cjk_med, cm_path, cm_mime) if cjk_med is not None else None,
-                "bold": face_info(cjk_bold, cb_path, cb_mime) if cjk_bold is not None else None,
-            }
-            cjk_paths = (cr_path, cm_path, cb_path)
-
-        # 兜底补丁（完整版 @font-face 化）：西文槽发生了剔字且 CJK 槽为空时，
-        # 把西文字体的完整版 face 注册为内部族 INTERNAL_FAMILY_FULL，写进栈的
-        # CJK 位置——「A 的西文 + A 的中文」确定可控（@font-face 真绑定，
-        # 不依赖按名系统字体解析；Steam 的 CEF 实测不解析按名系统字体）。
-        # 文件复用零新增命名：单文件字体用系统路径，ttc 用既有 {key}.ttf/.woff2
-        # （_ensure_font_file 命中缓存即复用，同路径同 FontServer URL）；
-        # 字重集合与西文槽一致（同文件多声明）；未剔字时不注册。
-        # 原按名条目（自动 CJK / 原始族名）在此场景下被替换，不并存。
-        full_faces = []
-        full_paths = ()
-        full_backfill = False
-        if split_on and family_cjk is None and strip_done:
-            for face, weight in ((regular, 400), (medium_used, 500), (bold, 700)):
-                if face is None:
-                    continue
-                full_path, full_mime = _ensure_font_file(face)
-                full_faces.append((self._server.register(full_path, full_mime), full_mime, weight))
-                full_paths += (full_path,)
-            # Full 族由 _build_css 放进栈（跟在 CJK 族之后），这里只负责把
-            # 自动补的 CJK 族从链里去掉，避免按名条目与 Full 并存/重复
-            if chain and chain[0] != STEAM_UI_FONT:
-                chain = chain[1:]
-            full_backfill = True
-            log(f"西文槽已剔字且 CJK 槽为空：完整版 face 以 {INTERNAL_FAMILY_FULL} "
-                f"回填栈（{len(full_faces)} 条字重声明）")
-
-        # 行为保持决策:此处保护"刚写入的实际产物"(actual),不换用 cache_files_for_state
-        # 的预测集——实际 ⊇ 预测在回退/兜底场景可能破,换用会把预测缺口放大成"刚写就删"。
-        # 键名推导与预测共用 _pick_faces/_cache_key,一致性由 _tests_v1420 测试守护。
-        # 新抽取写入后清理一次：正在用的这些文件受保护（含 Full 回填件），其余按
-        # 最近使用只留 9 个
-        inuse = [p for p in (reg_path, medium_path, bold_path) + cjk_paths + full_paths if _is_cache_file(p)]
-        _prune_font_cache(inuse)
-
-        css = self._build_css(latin_faces, cjk_faces, full_faces, chain, synth_none)
-        return {
-            "css": css,
-            "regular": face_info(regular, reg_path, reg_mime, reg_stripped),
-            "medium": (
-                face_info(medium_used, medium_path, medium_mime, med_stripped)
-                if medium_used is not None
-                else None
-            ),
-            "bold": (
-                face_info(bold, bold_path, bold_mime, bold_stripped)
-                if bold is not None
-                else None
-            ),
-            "cjk": cjk_detail,
-            # 方案 D 记账：剔字是否发生 / 是否发生失败回退（面板提示用，绝不静默）
-            "strip": {"done": strip_done, "fallback": strip_failed},
-            # 兜底回填：是否以 INTERNAL_FAMILY_FULL 注册了完整版 face（面板/验收判断用）
-            "full_backfill": full_backfill,
-            "split": split_on,
-            "synth_none": synth_none,
-            "fallback": chain,
-            "zh": entry["zh"],
-        }
-
-    @staticmethod
-    def _build_css(latin_faces, cjk_faces, full_faces, chain, synth_none=False):
-        """休眠:pre.4 常驻化后仅区域路径在用;删除 = 合并批(与 1.4.24 D 批 noSampleGlyphs 宿主迁移同做)。
-
-        生成注入 CSS（休眠期仍受 8 组合字节门禁守护：休眠代码零漂移 = pre.3 = 1.4.23）。
-
-        内部族方案：西文槽 @font-face 挂 INTERNAL_FAMILY，CJK 槽挂 INTERNAL_FAMILY_CJK；
-        西文槽剔字且 CJK 槽空时，西文字体的完整版 face 额外挂 INTERNAL_FAMILY_FULL
-        占据栈的 CJK 位置（@font-face 真绑定，不依赖按名系统字体解析）。
-        字体栈 = [西文族, CJK族(仅分槽开), Full族(仅兜底激活), ...chain]。chain 已按
-        开关拼好（分槽开时含 "Motiva Sans" —— Steam 自带字体，PUA 图标字形在它里面，
-        Steam 改名时这里与 _fallback_families 要跟着调整）。
-        族名必须与模块级常量一致，漏一处会出现「payload 说 A、CSS 里叫 B」。
-        """
-        # mime→format 映射唯一来源（后端）。前端 dist/index.js 的 FP_PREVIEW_MIME_FORMAT
-        # 与此对应：新增格式时两处同改。
-        fmt_of = {
-            "font/woff2": "woff2",
-            "font/woff": "woff",
-            "font/otf": "opentype",
-            "font/ttf": "truetype",
-        }
-
-        def face_rule(internal, url, mime, weight):
-            return (
-                f"@font-face{{font-family:\"{internal}\";font-style:normal;font-weight:{weight};"
-                f"font-display:swap;src:url(\"{url}\") format(\"{fmt_of.get(mime, 'truetype')}\");}}"
-            )
-
-        lines = [face_rule(INTERNAL_FAMILY, url, mime, weight) for url, mime, weight in latin_faces]
-        lines.extend(face_rule(INTERNAL_FAMILY_CJK, url, mime, weight) for url, mime, weight in cjk_faces)
-        lines.extend(face_rule(INTERNAL_FAMILY_FULL, url, mime, weight) for url, mime, weight in full_faces)
-        stack = []
-        if latin_faces:
-            stack.append(f'"{INTERNAL_FAMILY}"')
-        if cjk_faces:
-            stack.append(f'"{INTERNAL_FAMILY_CJK}"')
-        if full_faces:
-            stack.append(f'"{INTERNAL_FAMILY_FULL}"')
-        stack += [
-            name if name in ("system-ui", "sans-serif", "serif", "monospace") else f'"{name}"'
-            for name in chain
-        ]
-        # 用 html body / html body * 而不是 body / body *：
-        # 与 tvdeck 这类主题的 `html, body, body *` 同为 !important 时，
-        # 靠更高的特异性胜出，不依赖样式注入先后顺序。
-        rule = ":root, html body, html body * { font-family: " + ", ".join(stack) + " !important;"
-        if synth_none:
-            # 禁用假加粗（已独立于分槽主开关，无条件生效）：
-            # 只关字重合成，不碰斜体合成（font-synthesis-style 一律不动）
-            rule += " font-synthesis-weight: none !important;"
-        rule += " }"
-        lines.append(rule)
-        return "\n".join(lines)
-
     def _css_for(self, tab):
         """per-tab CSS 调度：按 tab 名归属页面取该页 CSS（_page_of_tab）。
 
@@ -5050,10 +4789,10 @@ class Plugin:
         return False
 
     async def _teardown_region_all(self):
-        """1.4.26 _teardown_all 的 pre.5 等价物：常驻化后区域路径的统一拆卸。
+        """1.4.26 时期统一拆卸序列的 pre.5 等价物：常驻化后区域路径的统一拆卸。
 
-        差异（vs 1.4.26 _teardown_all）：多停弹窗监听（1.4.26 时代 toast 注入
-        是 1.4.19+ 加的，其 _teardown_all 实际也含 _stop_toast_watcher——见
+        差异（vs 1.4.26 统一拆卸序列）：多停弹窗监听（1.4.26 时代 toast 注入
+        是 1.4.19+ 加的，其统一拆卸序列实际也含 _stop_toast_watcher——见
         _unload 的同款序列）；多清 _css_pages（pre.5 四页 CSS 记账）。其余逐字
         对齐：_cancel_dyn → _stop_window → _remove_all → 清内存态。返回移除
         的样式条数。不停字体服务（调用方决定——reset 停，_unload 也停）。"""
@@ -5293,7 +5032,7 @@ class Plugin:
 
     @staticmethod
     def _window_targets(mode):
-        """大屏模式（UI_MODE_BIG_PICTURE = 4，含模式未知）三个目标都要；桌面（7）只要主窗口。"""
+        """大屏模式（mode = 4，含模式未知）三个目标都要；桌面（7）只要主窗口。"""
         if mode == UI_MODE_DESKTOP:
             return ["main"]
         return [key for key, _label, _candidates in TARGETS]
