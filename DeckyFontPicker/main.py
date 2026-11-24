@@ -1135,18 +1135,18 @@ def _prepare_preview_face(family):
 
 def cache_files_for_state(state, families):
     """按 state 反推当前注入会用到的缓存文件名(零抽取)。
-    "state → 预期缓存名"推导的唯一入口:启动保护集与 _prepare_extract 的实际产物键名
-    共用 _pick_faces/_cache_key 原语,规则变更只改这里(一致性由 _tests_v1420 测试守护)。
+    "state → 预期缓存名"推导的唯一入口:启动保护集与准备路径的实际产物键名
+    共用 _pick_faces/_cache_key 原语,规则变更只改这里(一致性由测试守护)。
 
-    family / family_cjk → _pick_faces 选面 → _cache_key → {key}.ttf/.woff2；
-    主开关开启时西文槽的剔字产物 {key}.latin{掩码版本}.ttf/.woff2 一并保护
-    （旧掩码版本的剔字产物不在保护集内，视为陈旧缓存照常清理）。
-    字体已卸载则选不到 face，自然跳过；单文件字体不进缓存，反推不到文件名也无妨。
-    只做键名拼装，不抽取、不落盘。
-    修订 6：region_mode 真时追加区域保护集——由 resolved profile 反推区域 faces
-    键名（_region_cache_names，从 state + families 反推，零抽取），保证缓存清理
-    不会误删当前区域字体。
-    """
+    family / family_cjk（= 全局 body 兼容槽底座，方案 B）→ _pick_faces 选面 →
+    _cache_key → {key}.ttf/.woff2；分槽开启时西文槽的剔字产物
+    {key}.latin{掩码版本}.ttf/.woff2 一并保护（旧掩码版本的剔字产物不在保护集内，
+    视为陈旧缓存照常清理）。字体已卸载则选不到 face，自然跳过；单文件字体不进
+    缓存，反推不到文件名也无妨。只做键名拼装，不抽取、不落盘。
+    修订 6：追加区域显式槽保护集——由 resolved profile 反推区域 faces 键名
+    （_region_cache_names，从 state + families 反推，零抽取），保证缓存清理不会
+    误删当前区域字体。pre.4 常驻化：区域路径恒开，该保护集无条件追加
+    （state 键 region_mode 已退役，不读）。"""
     names = []
 
     def full_names(face):
@@ -1173,9 +1173,8 @@ def cache_files_for_state(state, families):
             for face in (reg, med, bold):
                 if face is not None:
                     names.extend(full_names(face))
-    if _region_mode_on(state):
-        # 修订 6：区域模式追加区域 faces 保护名（兼容槽名照旧一并保护，切回模式可复用）
-        names.extend(_region_cache_names(state, families))
+    # 修订 6：区域显式槽 faces 保护名（兼容槽名照旧一并保护；pre.4 常驻化恒追加）
+    names.extend(_region_cache_names(state, families))
     return names
 
 
@@ -1223,9 +1222,12 @@ _DESKTOP_CONFIG_403_HTML = """<!doctype html>
 #   ① 可达性横幅（探针遗产，URL 一打开即证明 localhost 可达）
 #   ② 环境信息：UA（本地取）+ region mode / registry_version（来自 state API）
 #   ③ JS fetch /config/api/state 的第二重可达性证明（页面加载与 API 两条独立验证）
-#   ④ 主开关（region_mode，与面板同 RPC 状态单源）+ 作用域选择（全局 + 4 页）
+#   ④ 作用域选择（全局 + 4 页；pre.4 常驻化：主开关 fieldset 已删，区域注入恒开）
 #   ⑤ 5 区域 × latin/cjk 槽位网格：声明值/生效值（数据来自 /config/api/state，
-#      含 page_regions 每页矩阵），更换字体弹原生 <dialog> 族选择器
+#      含 page_regions 每页矩阵），更换字体弹原生 <dialog> 族选择器；
+#      五区域（含全局 body）同构可编辑（pre.5 body 解锁；面板应用写兼容槽 =
+#      全局 body 底座，会压制包括 body 显式槽在内的全部声明，浏览器「清除面板
+#      字体」可解除压制让声明复活）
 #   ⑥ 即时生效：每次 POST 成功 → 用响应 payload 重渲染（写路由响应统一带最新
 #      状态矩阵，无需手动刷新）；失败红字提示响应原文
 # XSS 红线：全部 textContent 渲染（族名来自 fc-list 可能含特殊字符），
@@ -1260,6 +1262,7 @@ _DESKTOP_CONFIG_HTML = """<!doctype html>
            border: 1px solid #1976d2; background: #1976d2; color: #fff; cursor: pointer; }
   button.ghost { background: #fff; color: #1976d2; }
   button:disabled { opacity: 0.6; cursor: default; }
+  button.danger { background: #c0392b; border-color: #c0392b; }
   .region { border: 1px solid #bbb; border-radius: 8px; padding: 10px 14px; margin: 10px 0; }
   .region h3 { display: flex; gap: 8px; align-items: center; }
   .region h3 .code { color: #777; font-size: 12px; font-weight: 400; }
@@ -1275,6 +1278,7 @@ _DESKTOP_CONFIG_HTML = """<!doctype html>
   .badge { display: inline-block; font-size: 11px; line-height: 1; padding: 3px 5px;
            border-radius: 3px; background: #eef; border: 1px solid #99c; color: #336; }
   .badge.pageOv { background: #fff4e0; border-color: #e0b060; color: #7a5200; margin-left: 4px; }
+  .badge.covered { background: #fdecea; border-color: #e0a0a0; color: #8a2b20; }
   .famList { max-height: 320px; overflow: auto; border: 1px solid #ccc; border-radius: 6px; margin: 8px 0; }
   button.fam { display: flex; gap: 6px; align-items: center; width: 100%; border: 0;
                border-bottom: 1px solid #eee; background: #fff; color: #222; border-radius: 0; text-align: left; }
@@ -1290,6 +1294,7 @@ _DESKTOP_CONFIG_HTML = """<!doctype html>
 <div id="banner">桌面配置器探针：localhost 可达</div>
 <h1>DeckyFontPicker 桌面配置器（分区注入编辑器）</h1>
 <p class="muted">改动即时生效：每次提交成功后页面按响应自动刷新，无需手动重载；字体短暂回退会在重注入后自愈。仅建议在桌面模式浏览器打开，改完回大屏查看。</p>
+<p class="muted">五个区域（含正文 body）一律可编辑。在插件面板应用字体会让该字体成为全局正文，此时这里写好的区域设置暂不生效（设置本身保留）；点「使编辑器设置生效」即可让它们恢复生效。「清空字体注入」会清空面板字体与全部区域设置，且不注入任何字体——改由你系统的字体配置决定。</p>
 
 <h2>环境</h2>
 <p class="muted" id="env">UA 读取中…</p>
@@ -1298,11 +1303,6 @@ _DESKTOP_CONFIG_HTML = """<!doctype html>
 <p id="apiState" class="muted">请求中…</p>
 
 <form id="controls">
-  <fieldset>
-    <legend>主开关</legend>
-    <input type="checkbox" id="regionMode">
-    <label for="regionMode">区域模式（关闭 = 兼容模式，1.4.x 现行为）</label>
-  </fieldset>
   <fieldset>
     <legend>编辑作用域</legend>
     <label for="scope">作用域</label>
@@ -1314,6 +1314,8 @@ _DESKTOP_CONFIG_HTML = """<!doctype html>
       <option value="toast">弹窗通知（toast）</option>
     </select>
     <button type="button" id="resetPage" hidden>重置本页全部覆盖</button>
+    <button type="button" id="clearBase" class="ghost" title="让编辑器里写好的区域设置立即生效">使编辑器设置生效</button>
+    <button type="button" id="resetAll" class="ghost" title="不注入任何字体，由系统字体设置决定">清空字体注入</button>
     <p class="muted" id="gridCaption"></p>
   </fieldset>
 </form>
@@ -1380,8 +1382,9 @@ _DESKTOP_CONFIG_HTML = """<!doctype html>
   function renderAll(data) {
     latest = data;
     var regionBlock = data.region || {};
-    el("regionMode").checked = regionBlock.mode === true;
-    el("regionMeta").textContent = "region mode=" + regionBlock.mode +
+    // pre.4 常驻化：区域注入恒开（region.mode 字段保留 schema 兼容，恒 true），
+    // 页面不再渲染主开关；meta 行只报版本与端口
+    el("regionMeta").textContent = "区域注入=常驻开" +
       "，registry_version=" + regionBlock.registry_version +
       "，schema_version=" + regionBlock.schema_version +
       "，FontServer 端口=" + (data.server && data.server.port);
@@ -1395,14 +1398,36 @@ _DESKTOP_CONFIG_HTML = """<!doctype html>
     for (var i = 0; i < rows.length; i++) grid.appendChild(regionCard(rows[i]));
     el("resetPage").hidden = (scope === "global");
     el("gridCaption").textContent = "当前作用域：" + scopeLabel(scope) +
-      (scope === "global" ? "（四个页面缺省继承此配置）" : "（只覆盖该页，未设置的槽继承全局）");
+      (scope === "global" ? "（四个页面缺省继承此配置）"
+                          : "（只覆盖该页，未设置的槽继承全局）");
   }
+
+  // pre.5 body 解锁：全局 body 卡与其余四区域同构（可换字体/可清除/可重置）。
+  // 原「只读」特判函数及全部调用点已彻底删除。面板应用会压制
+  // 全部声明（含 body 显式槽），「使编辑器设置生效」可解除压制让声明复活。
+  // 增补范围 F3：「被面板覆盖」badge 的压制判定（前端自推，零后端改动）。底座 =
+  // 面板兼容槽，方案 B 后每次现读合成进全局 body 卡声明值（split 关：两脚本底座 =
+  // family；split 开：latin = family、cjk = family_cjk——后端 _compat_body_slot
+  // 已把 split 口径折算进 body 槽），故直接从 latest.regions 的 body 行声明值取
+  // 底座。底座该脚本非空 → 该脚本全部显式声明被压制（与后端 F1 压制视图一字对齐：
+  // 全局 4 区域 + 4 页覆盖、含页面级 body 覆盖，均剥该脚本槽）。
+  // pre.5：底座判定改读后端下发的 base 块（_compat_body_slot 现读）。body 解锁后
+  // body 行 declared 可能是用户显式值（≠底座）——旧「从 body 行倒推」在底座空 +
+  // 有显式值时误报「被面板覆盖」（用户实测）。
+  function baseFor(script) {
+    var b = latest ? latest.base : null;
+    if (!b) return null;
+    var v = b[script];
+    return (typeof v === "string" && v) ? v : null;
+  }
+  function slotCovered(script) { return baseFor(script) != null; }
 
   function regionCard(row) {
     var rid = row.region;
     var card = node("section", "region");
     var h = node("h3", null, regionLabel(rid));
     h.appendChild(node("span", "code", "（" + rid + "）"));
+    // pre.5：全局 body 卡与其余区域同构，重置按钮齐备
     var resetBtn = node("button", "ghost", "重置此区域");
     resetBtn.type = "button";
     resetBtn.appendChild(node("span", "vh", " " + regionLabel(rid)));
@@ -1426,6 +1451,12 @@ _DESKTOP_CONFIG_HTML = """<!doctype html>
     title.appendChild(node("span", "slotName", SCRIPT_LABELS[script]));
     if (scope !== "global" && declared != null) {
       title.appendChild(node("span", "badge pageOv", "本页覆盖"));
+    }
+    // 增补范围 F3：声明非空且底座该脚本非空 → 该槽挂「被面板覆盖」badge
+    // （声明保留在 state，仅生效值被底座压制——生效行显示的就是底座）。
+    // pre.5：全局 body 卡同样参与判定（body 解锁后它也有真实声明值）。
+    if (declared != null && slotCovered(script)) {
+      title.appendChild(node("span", "badge covered", "被面板覆盖"));
     }
     box.appendChild(title);
     var line = node("div", "slotVals");
@@ -1531,18 +1562,15 @@ _DESKTOP_CONFIG_HTML = """<!doctype html>
         // {"ok": false, ..., **payload} 会被 payload 的 ok:true 覆盖（面板 call()
         // 同款按 error 文本判定的口径），这里不改 RPC 语义、同口径消费。
         setErr("失败（HTTP " + r.status + "）：" + data.error);
-        if (latest) el("regionMode").checked = latest.region ? latest.region.mode === true : false;
       } else if (data && data.ok === true) {
         renderAll(data);       // 即时生效：响应统一带最新状态矩阵
         setErr("");
         setStatus(okMsg || "已生效");
       } else {
         setErr("失败：HTTP " + r.status);
-        if (latest) el("regionMode").checked = latest.region ? latest.region.mode === true : false;
       }
     }).catch(function (e) {
       setErr("请求失败：" + e);
-      if (latest) el("regionMode").checked = latest.region ? latest.region.mode === true : false;
     }).then(function () {
       busy = false;
       if (opt_btn) opt_btn.disabled = false;
@@ -1560,15 +1588,44 @@ _DESKTOP_CONFIG_HTML = """<!doctype html>
     setStatus("");
   });
 
-  el("regionMode").addEventListener("change", function () {
-    post("set_region_mode", { enabled: this.checked }, null,
-      this.checked ? "区域模式已开启" : "已切回兼容模式");
-  });
-
   el("resetPage").addEventListener("click", function () {
     if (scope === "global") return;
     post("reset_region_page", { page: scope }, el("resetPage"),
       "已重置 " + scopeLabel(scope) + " 页全部覆盖");
+  });
+
+  // 增补范围 F3：全清动作的两步确认防误触——第一次点击进入确认态（5s 内
+  // 再点执行；超时自动退出确认态，取简不做「点别处取消」）。执行 = POST
+  // reset_all（F2 路由，body 至少 {} JSON 对象）→ 成功用响应重渲染（即时生效）
+  // + 绿字提示；失败红字响应原文（post 既有口径，不另起错误链）。
+  var resetAllArmed = false;
+  var resetAllTimer = null;
+  function disarmResetAll() {
+    resetAllArmed = false;
+    if (resetAllTimer) { clearTimeout(resetAllTimer); resetAllTimer = null; }
+    el("resetAll").textContent = "清空字体注入";
+    el("resetAll").className = "ghost";
+  }
+  el("resetAll").addEventListener("click", function () {
+    if (busy) return;
+    if (!resetAllArmed) {
+      resetAllArmed = true;
+      el("resetAll").textContent = "确认清空字体注入？";
+      el("resetAll").className = "danger";
+      resetAllTimer = setTimeout(disarmResetAll, 5000);
+      return;
+    }
+    disarmResetAll();
+    post("reset_all", {}, el("resetAll"),
+      "已清空字体注入：全部字体设置已清空，未注入任何字体（系统字体设置生效）");
+  });
+
+  // pre.5 范围 A：「使编辑器设置生效」（RPC 名保留 clear_base_font）——单击执行（非破坏性：只清面板字体这一层，
+  // 区域设置全部保留并立即生效），与全清动作的两步确认区分开。
+  el("clearBase").addEventListener("click", function () {
+    if (busy) return;
+    post("clear_base_font", {}, el("clearBase"),
+      "编辑器设置现已生效");
   });
 
   el("pickerSearchForm").addEventListener("submit", function (e) { e.preventDefault(); });
@@ -1615,16 +1672,22 @@ class FontServer:
     稳定可收藏），启动时未存则生成并落盘（原子写）；读失败重掷，绝不崩启动。
     /config 路由组：desktop_config 开关关时整组 404；只读端点 GET 页面 + state；
     写端点 4 条 POST（_CONFIG_POST_ROUTES）经线程桥转发既有 RPC，循环未就绪 →
-    503，绝不跨线程直接碰 asyncio 对象，绝不兜底直调写 state。"""
+    503，绝不跨线程直接碰 asyncio 对象，绝不兜底直调写 state。
+    （pre.4 常驻化：set_region_mode 写路由随 RPC 一并移除，该 POST 回归 405
+    未知路由口径。）"""
 
     # 写路由表（范围 A）：POST 路径 → 既有 RPC 名。body/参数校验 100% 依赖 RPC
     # 内既有归一化（_norm_region_font_name / region/page 枚举），路由层只做
     # 「JSON 可解析 + 必填键在场」；组内其它路径的 POST 一律 405（pre.2 口径）。
+    # pre.4：set_region_mode 路由移除（区域注入常驻，无开关）。
+    # 增补范围 F2：/config/api/reset_all → reset_font（重置 = 全部重置，双入口
+    # 一实现；无参数端点，body 仍须为 JSON 对象——400/503 口径与既有写路由一致）。
     _CONFIG_POST_ROUTES = {
         "/config/api/set_region_font": "set_region_font",
         "/config/api/reset_region": "reset_region",
         "/config/api/reset_region_page": "reset_region_page",
-        "/config/api/set_region_mode": "set_region_mode",
+        "/config/api/clear_base_font": "clear_base_font",
+        "/config/api/reset_all": "reset_font",
     }
 
     def __init__(self):
@@ -1809,14 +1872,8 @@ class FontServer:
                 except (BrokenPipeError, ConnectionResetError):
                     pass
 
-        # 开关关：整组 404（不泄露存在性）。每次请求实时读 state，避免缓存陈旧。
-        try:
-            enabled = bool(read_state().get("desktop_config", False))
-        except Exception:
-            enabled = False
-        if not enabled:
-            respond(404, b'{"ok": false, "error": "not found"}')
-            return
+        # pre.5 常驻化（用户裁定 2026-11-24）：桌面配置器恒开启——/config 路由组
+        # 恒可见，desktop_config state 键退役（不读不写不删，region_mode 同款先例）。
         query = parse_qs(urlsplit(raw).query)
         token = (query.get("token") or [None])[0]
         # 鉴权：与字体 URL 同一令牌（同源派生）；错/缺一律 403。403 语义（范围 C
@@ -1831,8 +1888,8 @@ class FontServer:
                 respond(403, _DESKTOP_CONFIG_403_HTML.encode("utf-8"), "text/html; charset=utf-8")
             return
         if post_body is not None:
-            # 写路由组（范围 A）：4 条 POST 端点经线程桥转发既有 RPC；组内未知
-            # POST 路径一律 405（pre.2 口径，无任何新增编辑面）。
+            # 写路由组（范围 A + F2）：4 条 POST 端点经线程桥转发既有 RPC；组内
+            # 未知 POST 路径一律 405（pre.2 口径）。
             self._serve_config_post(handler, raw, post_body, respond)
             return
         path = raw.split("?")[0]
@@ -1865,7 +1922,10 @@ class FontServer:
           路由层不新开校验（未知 region/page/family 由 RPC 拒绝，照常 200 回
           ok:false payload，与面板 call() 同构）；
         - 成功 200 JSON：RPC 结果 + 最新状态矩阵（_config_state 与面板 _payload
-          同构的超集），前端一次 POST 即拿到新状态（范围 B「即时生效」数据源）。"""
+          同构的超集），前端一次 POST 即拿到新状态（范围 B「即时生效」数据源）。
+        （pre.4：set_region_mode 端点已移除——组内该路径 POST 回归 405。）
+        （增补范围 F2：/config/api/reset_all → reset_font，无参数端点——required
+          为空元组，body 仍须 JSON 对象（空体/非对象 400 口径与其余端点一致）。）"""
         path = raw.split("?")[0]
         rpc_name = self._CONFIG_POST_ROUTES.get(path)
         if rpc_name is None:
@@ -1884,7 +1944,8 @@ class FontServer:
             "set_region_font": ("region", "script", "family"),
             "reset_region": ("region",),
             "reset_region_page": ("page",),
-            "set_region_mode": ("enabled",),
+            "clear_base_font": (),  # pre.5：清底座，无参数端点
+            "reset_font": (),  # F2：reset_all → 清空字体注入，无参数端点
         }[rpc_name]
         missing = [k for k in required if k not in doc]
         if missing:
@@ -1904,8 +1965,10 @@ class FontServer:
             coro = plugin.reset_region(doc.get("region"), doc.get("page"))
         elif rpc_name == "reset_region_page":
             coro = plugin.reset_region_page(doc.get("page"))
+        elif rpc_name == "clear_base_font":
+            coro = plugin.clear_base_font()  # pre.5：清底座（声明保留，双入口一实现）
         else:
-            coro = plugin.set_region_mode(doc.get("enabled"))
+            coro = plugin.reset_font()  # F2：reset_all → 清空字体注入（双入口一实现）
         try:
             future = bridge(coro)  # 只构造协程对象，调度全在插件循环线程
         except Exception:
@@ -1948,7 +2011,14 @@ class FontServer:
         该页覆盖槽（未覆盖 = None = 继承全局），生效值经 resolve_region_font 按
         「页覆盖 → 全局 → 继承链 → 全局 body」解析——编辑器据此渲染 page 作用域，
         不在前端复刻解析逻辑。写路由响应同样合入这两块矩阵（一次 POST 即拿到
-        新状态，前端无需二次 GET）。"""
+        新状态，前端无需二次 GET）。
+        pre.4 方案 B：全局 body 槽声明值/生效值均现读兼容槽合成
+        （_profiles_with_compat_body 浅拷贝注入，不回写 state）——global.body
+        显式槽在 schema 2 不落盘，面板应用（写兼容槽）即反映到本矩阵。
+        增补范围 F1（压制式）：生效值走压制视图（底座非空脚本剥离全部显式槽），
+        declared 声明值走展示视图（suppress_explicit=False，显式值原样保留）——
+        探针口径「显式值保留但 effective = 底座」；前端据「声明值 ×
+        family/family_cjk/cjk_split」推导压制态（F3 badge / F4 计数）。"""
         plugin = self._plugin
         payload = None
         bridge = self._bridge
@@ -1975,10 +2045,16 @@ class FontServer:
         doc = state.get("region_profiles") if isinstance(state.get("region_profiles"), dict) else None
         if doc is None:
             doc, _notes = normalize_region_profiles(state, capability=cap)
-        global_profiles = doc.get("global") if isinstance(doc, dict) else None
+        # 方案 B + F1：两个视图均浅拷贝、不落盘——doc_resolve = 压制视图（生效值
+        # 解析）；doc_display = 展示视图（declared 声明值原样保留，global.body 仅
+        # 合成底座）
+        doc_resolve = _profiles_with_compat_body(state, doc)
+        doc_display = _profiles_with_compat_body(state, doc, suppress_explicit=False)
+        global_profiles = doc_resolve.get("global") if isinstance(doc_resolve, dict) else None
+        global_display = doc_display.get("global") if isinstance(doc_display, dict) else None
         regions_out = []
         for rid in REGION_IDS:
-            slot = global_profiles.get(rid) if isinstance(global_profiles, dict) else None
+            slot = global_display.get(rid) if isinstance(global_display, dict) else None
             if not isinstance(slot, dict):
                 slot = _region_slot_default(rid)
             eff_latin, eff_cjk = resolve_region_font(rid, None, global_profiles or {})
@@ -1988,16 +2064,20 @@ class FontServer:
                              "inherit": slot.get("inherit")},
                 "effective": {"latin": eff_latin, "cjk": eff_cjk},
             })
-        pages_doc = doc.get("pages") if isinstance(doc, dict) else None
+        pages_doc = doc_display.get("pages") if isinstance(doc_display, dict) else None
+        pages_resolve = doc_resolve.get("pages") if isinstance(doc_resolve, dict) else None
         page_regions = {}
         for pid in REGION_PAGES:
             page_scope = pages_doc.get(pid) if isinstance(pages_doc, dict) else None
             page_scope = page_scope if isinstance(page_scope, dict) else {}
+            page_scope_resolve = pages_resolve.get(pid) if isinstance(pages_resolve, dict) else None
+            page_scope_resolve = page_scope_resolve if isinstance(page_scope_resolve, dict) else {}
             rows = []
             for rid in REGION_IDS:
                 slot = page_scope.get(rid) if isinstance(page_scope.get(rid), dict) else None
                 slot = slot if isinstance(slot, dict) else _region_slot_default(rid)
-                eff_latin, eff_cjk = resolve_region_font(rid, page_scope, global_profiles or {})
+                eff_latin, eff_cjk = resolve_region_font(rid, page_scope_resolve,
+                                                         global_profiles or {})
                 rows.append({
                     "region": rid,
                     "declared": {"latin": slot.get("latin"), "cjk": slot.get("cjk"),
@@ -2019,6 +2099,11 @@ class FontServer:
             "page_regions": page_regions,
             "families": families_out,
             "server": {"running": self.running, "port": self.port},
+            # pre.5：合成底座现读（_compat_body_slot）——编辑器「被面板覆盖」badge
+            # 的判定源。body 解锁后 body 行 declared 可能是用户显式值（≠底座），
+            # 前端不再能从 body 行倒推底座，后端直接下发。
+            "base": (lambda _st: {"latin": _st.get("latin"), "cjk": _st.get("cjk")})(
+                _compat_body_slot(state)),
         }
 
     def stop(self):
@@ -2546,15 +2631,17 @@ def _inject_status(state) -> tuple[str, str]:
 #
 # profiles 文档形状（设计 §5.4，本函数组的产出/输入约定）：
 #   {
-#     "region_schema_version": 1,     # 随文档走；幂等判断以 state 顶层键为准，此为双保险
-#     "region_mode": bool,            # 修订 3：旧 zone_level >= 1 → True
-#     "global": {区域: 槽},            # 5 区域齐全
+#     "region_schema_version": 2,     # 随文档走；幂等判断以 state 顶层键为准，此为双保险
+#     "region_mode": bool,            # pre.4 常驻化：字段保留 schema 兼容，恒 true
+#     "global": {区域: 槽},            # 5 区域齐全；body 槽显式值在 schema 2 不落盘
 #     "pages":  {页面: {区域: 槽}},     # 4 页面齐全；页面只存显式覆盖，缺区域 = 全继承
 #   }
 #   槽 = {"latin": 字体名|None, "cjk": 字体名|None, "inherit": 区域 id|None}
 #   None = 未设置 = 继承，不表示「强制系统默认」（设计 §5.4 约束）。
+#   pre.4 方案 B：全局 body 底座 = 面板兼容槽（state.family / state.family_cjk）
+#   现读合成，不落盘（见 _compat_body_slot / _profiles_with_compat_body）。
 
-REGION_SCHEMA_VERSION = 1
+REGION_SCHEMA_VERSION = 2
 # 第一版 5 个语义区域（设计 §5.1）：不再往 Tier 0-3 档位上堆功能
 REGION_IDS = ("heading", "body", "secondary", "control", "emphasis")
 # 第一版页面范围（设计 §5.2）：toast 独立成页，允许继承全局区域配置
@@ -2708,20 +2795,33 @@ def _region_reject_inherit_cycles(global_slots, notes):
                 break  # 理论不可达（只有 5 个区域），防御性截断
 
 
-def normalize_region_profiles(state, capability=None):
-    """规范化 region profiles / 旧 state 迁移（设计 §8.2/§10 + 修订 2/3）。纯函数。
+def normalize_region_profiles(state, capability=None, compat_backfill=None):
+    """规范化 region profiles / 旧 state 迁移（设计 §8.2/§10 + 修订 2/3 + pre.4
+    schema 2 / 方案 B）。纯函数（不写 state；兼容槽回填经出参交调用方落盘）。
 
     返回 (profiles, notes)：
     - profiles：可直接写入 state["region_profiles"] 的新样式文档；顶层结构损坏时
       为 None（调用方继续用旧配置，不清空 state——设计 §10 迁移失败回滚）；
-    - notes：人类可读中文迁移/healing 说明（面板状态卡与日志用，Phase 2 接线）。
+    - notes：人类可读中文迁移/healing 说明（面板状态卡与日志用，Phase 2 接线）；
+    - compat_backfill（pre.4 出参，调用方传可写 dict）：schema 1 文档的
+      global.body 显式值回迁面板兼容槽时填 {"family": 名, "family_cjk": 名}——
+      仅对应兼容槽为空才回迁；两处都有值以兼容槽为准，body 显式值丢弃并记 note。
+      本函数绝不写 state，落盘由调用方负责（_main / _region_profiles_for_write）。
 
-    策略：
-    - state["region_profiles"] 已是 dict（schema 1 幂等路径、缺版本标记的半迁移态
-      一并覆盖）：只补默认 / 修继承环，绝不跑迁移覆盖用户新配置（设计 §10 幂等）；
-    - 否则按 §10 表迁移旧键；本函数不改 state、不删任何键，旧键全保留（兼容周期
-      由调用方掌握）；
-    - schema 版本声称 1 但 region_profiles 缺失/非对象 → (None, notes)：不伪造新
+    策略（schema 2 / 常驻化）：
+    - global.body 显式槽退役（方案 B）：全局正文底座 = 兼容槽现读合成
+      （_compat_body_slot），schema 2 文档不落盘 body 显式值；
+    - state["region_profiles"] 已是 dict：
+      · 版本 = 2 → 幂等保留：只补默认 / 修继承环；body 槽残留显式值（手工改出）
+        → 清空 + note（「不落盘」不变量自愈）；
+      · 版本 = 1（或缺标记，按 schema 1 对待）→ 升级迁移：global.body.{latin,cjk}
+        显式值回迁兼容槽（经 compat_backfill）→ 清 body 显式槽；heading/secondary/
+        control/emphasis 显式值与 pages 全量保留；
+      · 绝不覆盖用户新配置（设计 §10 幂等）；
+    - 无文档 → 按 §10 表迁移旧键：family/family_cjk 本身就是面板兼容槽（方案 B），
+      不再映射进 global.body，仅记说明 note；family_title / family_page_* 映射
+      照旧；zone_level 等 1.5.0 档位键照旧忽略（region_mode 常驻化后无档位语义）；
+    - schema 版本声称 2 但 region_profiles 缺失/非对象 → (None, notes)：不伪造新
       配置盖掉可能存在的旧配置；
     - 槽级结构坏 → 重建默认槽 + note，保住其余健康配置。
 
@@ -2736,17 +2836,25 @@ def normalize_region_profiles(state, capability=None):
         return None, ["region profiles 结构损坏：state 不是对象，跳过迁移，继续使用旧配置"]
     doc = state.get("region_profiles")
 
-    # ---- 保留路径（幂等）：已有新样式文档 → 只补默认 / 修环，不迁移 ----
+    # ---- 保留路径：已有新样式文档 → 幂等（schema 2）或升级迁移（schema 1） ----
     if isinstance(doc, dict):
-        if (state.get("region_schema_version") != REGION_SCHEMA_VERSION
-                and doc.get("region_schema_version") != REGION_SCHEMA_VERSION):
-            notes.append("region profiles：region_profiles 缺 schema 版本标记，按已有新样式配置保留，补记 region_schema_version=1")
-        mode = doc.get("region_mode")
-        if mode is None:
-            mode = state.get("region_mode")
+        doc_version = doc.get("region_schema_version")
+        if not isinstance(doc_version, int):
+            doc_version = state.get("region_schema_version")
+        version = doc_version if isinstance(doc_version, int) else None
+        if version == REGION_SCHEMA_VERSION:
+            pass  # 幂等路径：静默（版本标记齐全时不再产生补记 note）
+        elif version == 1:
+            notes.append(
+                "region profiles 迁移 schema 1→2：global.body 显式槽退役"
+                "（方案 B：全局正文底座改由面板兼容槽现读合成，显式值回迁兼容槽）")
+        else:
+            notes.append(
+                "region profiles：region_profiles 缺 schema 版本标记，按 schema 1 对待保留升级，"
+                f"补记 region_schema_version={REGION_SCHEMA_VERSION}")
         profiles = {
             "region_schema_version": REGION_SCHEMA_VERSION,
-            "region_mode": bool(mode),
+            "region_mode": True,  # 常驻化：字段保留 schema 兼容，恒 true
             "global": {},
             "pages": {},
         }
@@ -2790,33 +2898,76 @@ def normalize_region_profiles(state, capability=None):
             if key not in REGION_PAGES:
                 profiles["pages"][key] = value  # 未知页面保留（前向兼容）
         _region_reject_inherit_cycles(profiles["global"], notes)
+        # ---- global.body 显式槽退役（方案 B / schema 2）----
+        body_slot = profiles["global"]["body"]
+        had_body = body_slot.get("latin") is not None or body_slot.get("cjk") is not None
+        if version == REGION_SCHEMA_VERSION:
+            # pre.5 body 解锁：schema 2 的 global.body 显式槽恢复落盘（合法声明）。
+            # 原「body 残留显式值自愈清空」逻辑删除——该值现在是用户在浏览器里
+            # 写的正当声明，清掉就是静默丢配置。
+            pass
+        elif had_body:
+            # schema 1（或缺标记）→ 升级迁移：body 显式值回迁兼容槽
+            backfilled_cjk = False
+            for script, slot_key in (("latin", "family"), ("cjk", "family_cjk")):
+                value = body_slot.get(script)
+                if value is None:
+                    continue
+                current = _norm_region_font_name(state.get(slot_key))
+                if current is None:
+                    if isinstance(compat_backfill, dict):
+                        compat_backfill[slot_key] = value
+                        notes.append(
+                            f"region profiles 迁移 schema 1→2：global.body.{script} {value!r}"
+                            f" → 兼容槽 {slot_key}（原为空，回迁）")
+                        backfilled_cjk = backfilled_cjk or script == "cjk"
+                    else:
+                        notes.append(
+                            f"region profiles 迁移 schema 1→2：global.body.{script} {value!r}"
+                            f" 需回迁兼容槽 {slot_key}（原为空），调用方未提供回迁出参，"
+                            "body 显式值仍按 schema 2 清除")
+                else:
+                    notes.append(
+                        f"region profiles 迁移 schema 1→2：global.body.{script} {value!r}"
+                        f" 与兼容槽 {slot_key} {current!r} 并存，以兼容槽为准，body 显式值丢弃")
+                    backfilled_cjk = backfilled_cjk or script == "cjk"
+            if backfilled_cjk and not bool(state.get("cjk_split")):
+                notes.append(
+                    "region profiles 迁移 schema 1→2：cjk_split 关闭时中文兼容槽不参与 body 底座"
+                    "（1.4.x 单槽语义：state.family 全量 face 服务全部），如需分槽请开启「按语言注入」")
+        # pre.5 body 解锁：schema 2 幂等路径保留 body 显式值（合法声明）。
+        # 清空动作只属于 schema 1→2 迁移分支（显式值已回迁兼容槽）。
+        if version != REGION_SCHEMA_VERSION and had_body:
+            body_slot["latin"] = None
+            body_slot["cjk"] = None
         return profiles, notes
 
-    # ---- 结构坏：schema 声称 1 但文档缺失/坏 → 失败返回，调用方继续用旧配置 ----
+    # ---- 结构坏：schema 声称 2 但文档缺失/坏 → 失败返回，调用方继续用旧配置 ----
     if state.get("region_schema_version") == REGION_SCHEMA_VERSION:
         return None, [
-            f"region profiles 结构损坏：region_schema_version=1 但 region_profiles 缺失或不是对象"
-            f"（{type(doc).__name__}），继续使用旧配置"]
+            f"region profiles 结构损坏：region_schema_version={REGION_SCHEMA_VERSION}"
+            f" 但 region_profiles 缺失或不是对象（{type(doc).__name__}），继续使用旧配置"]
 
-    # ---- 迁移路径：按设计 §10 表映射旧键，region_schema_version 置 1 ----
+    # ---- 迁移路径：按设计 §10 表映射旧键，region_schema_version 置 2 ----
     if doc is not None:
         notes.append(f"region profiles：忽略非法 region_profiles（{type(doc).__name__}），按旧键迁移重建")
     profiles = {
         "region_schema_version": REGION_SCHEMA_VERSION,
-        "region_mode": False,
+        "region_mode": True,  # 常驻化：字段保留 schema 兼容，恒 true
         "global": {region: _region_slot_default(region) for region in REGION_IDS},
         "pages": {page: {} for page in REGION_PAGES},
     }
-    # §10：family → global.body.latin
+    # 方案 B（pre.4）：family / family_cjk 本身就是面板兼容槽，全局 body 底座每次
+    # prepare 现读合成（_compat_body_slot），不再映射进 global.body 显式槽
+    # （schema 2 下该槽不落盘）。
     family = _norm_region_font_name(state.get("family"))
     if family is not None:
-        profiles["global"]["body"]["latin"] = family
-        notes.append(f"region profiles 迁移：family {family!r} → global.body.latin")
-    # §10：family_cjk → global.body.cjk
+        notes.append(f"region profiles 迁移：family {family!r} 保留为面板兼容槽"
+                     "（全局 body.latin 现读合成）")
     family_cjk = _norm_region_font_name(state.get("family_cjk"))
     if family_cjk is not None:
-        profiles["global"]["body"]["cjk"] = family_cjk
-        notes.append(f"region profiles 迁移：family_cjk {family_cjk!r} → global.body.cjk")
+        notes.append(f"region profiles 迁移：family_cjk {family_cjk!r} 保留为面板兼容槽"
+                     "（全局 body.cjk 现读合成；cjk_split 关时不参与）")
     # §10 + 修订 2：family_title → global.heading，按字体能力归类落槽
     family_title = _norm_region_font_name(state.get("family_title"))
     if family_title is not None:
@@ -2832,7 +2983,8 @@ def normalize_region_profiles(state, capability=None):
             profiles["global"]["heading"]["latin"] = family_title
             notes.append(f"region profiles 迁移：family_title {family_title!r}（无 CJK 能力）→ global.heading.latin")
     # §10：family_page_main/menu/qam → pages.X.body。旧页面覆盖是「整对西文/CJK
-    # 正文槽替换」，故 latin/cjk 同写才忠实；只落 body，绝不复制到该页其它区域
+    # 正文槽替换」，故 latin/cjk 同写才忠实；只落 body（页面级 body 覆盖在
+    # schema 2 仍是显式槽，方案 B 只退役全局 body），绝不复制到该页其它区域
     # （设计 §10 注意事项）。toast 无旧键，保持无覆盖（继承全局）。
     for page in ("main", "menu", "qam"):
         page_font = _norm_region_font_name(state.get(f"family_page_{page}"))
@@ -2843,15 +2995,8 @@ def normalize_region_profiles(state, capability=None):
             notes.append(
                 f"region profiles 迁移：family_page_{page} {page_font!r} → pages.{page}.body"
                 f" latin/cjk（整对正文槽语义，仅 body）")
-    # 修订 3：旧 zone_level ≥ 1 → region_mode=true。只读其 ≥1 判断模式，档位值不
-    # 参与新配置；zone_level 键本身由调用方保留一个兼容周期，本函数不删。
-    try:
-        zone_active = int(state.get("zone_level") or 0) >= 1
-    except (TypeError, ValueError):
-        zone_active = False
-    if zone_active:
-        profiles["region_mode"] = True
-        notes.append("region profiles 迁移：zone_level>=1 → region_mode=true（旧档位值不参与新配置）")
+    # zone_level 等 1.5.0 档位残留键照旧忽略：region_mode 常驻化后无档位语义
+    # （不映射、不记 note；键本身由调用方保留，本函数不删）。
     return profiles, notes
 
 
@@ -3104,9 +3249,10 @@ def region_cache_keep(profiles_resolved_count, base=CACHE_KEEP_FILES):
 # Region Profiles：区域模式运行时（Phase 2：字体准备 + CSS 合成 + 接线原语）
 # --------------------------------------------------------------------------- #
 # 设计依据：task_plan_v160_region_20261120.md §6/§7.3/§8 + 修订 1/3/4/6/7。
-# 边界：兼容模式（region_mode 假）完全不经过本分区——注入 CSS 仍由 Plugin._build_css
-# 独占生成（与 1.4.23 逐字节一致）；区域模式的 CSS 由 build_region_css 独立合成，
-# 旧全局规则与新区域规则绝不同时叠加（设计 §6.4 / §13 末条）。
+# 边界（pre.4 常驻化）：区域路径是唯一运行时路径——兼容 CSS 构建器
+# （Plugin._build_css / _prepare_extract / _prepare_cjk_only）休眠保留、不再被
+# 运行时调用；区域 CSS 由 build_region_css 独立合成，与休眠的兼容 CSS 绝不同时
+# 叠加（设计 §6.4 / §13 末条）。全局 body 底座 = 面板兼容槽现读合成（方案 B）。
 # 本分区纯函数对入参只读、绝不原地修改；区域级失败一律降级 + note（修订 1/6/7），
 # 不抛异常打断整次准备。
 
@@ -3138,12 +3284,139 @@ def _region_internal_family(region, script):
     return f"DFP-{REGION_FAMILY_TAGS[region]}-{REGION_SCRIPT_TAGS[script]}"
 
 
-def _region_mode_on(state):
-    """区域模式开关（运行时唯一口径）：state 键 region_mode，缺省 false = 兼容模式。
+def _compat_body_slot(state):
+    """全局 body 底座现读合成（pre.4 方案 B：全局 body = 面板兼容槽）。
 
-    真 = 区域模式（build_region_css 合成 4 页 CSS）；假 = 兼容模式（1.4.23 现行为，
-    注入 CSS 由 _build_css 生成，与 1.4.23 逐字节一致）。"""
-    return bool((state or {}).get("region_mode") or False)
+    1.4.23 选面语义保真（生效值链：页面显式覆盖 > 全局区域显式声明 > 全局 body =
+    兼容槽 > Steam 原生）：
+    - cjk_split 关（1.4.x 单槽模式）：latin = cjk = state.family，latin_full=True
+      （全量 face、不剔字——1.4.x 单槽一字体服务全部；family_cjk 视为未设，
+      与 1.4.23 单槽路径不读它一致）；
+    - cjk_split 开：latin = state.family（latin_full=False → 剔字 face），
+      cjk = state.family_cjk（未设 → body.cjk 未设）；
+    - family 未设 + family_cjk 设（split 开）= 1.4.23「西文槽为空只注入中日韩」
+      的等价物（区域模式：latin 无规则面，CJK 由 body.cjk 承载）；
+    - 全空配置 = 双槽未设 = Steam 原生退化。
+    纯函数只读 state；返回 {"latin", "cjk", "inherit", "latin_full"}。
+    region_mode state 键已退役（pre.4 常驻化）：不读不删。"""
+    state = state if isinstance(state, dict) else {}
+    split_on = bool(state.get("cjk_split"))
+    family = _norm_region_font_name(state.get("family"))
+    family_cjk = _norm_region_font_name(state.get("family_cjk"))
+    if not split_on:
+        return {"latin": family, "cjk": family, "inherit": None, "latin_full": True}
+    return {"latin": family, "cjk": family_cjk, "inherit": None, "latin_full": False}
+
+
+def _region_has_declarations(state):
+    """state 是否含任何区域显式声明（global 5 区域或 4 页覆盖的 latin/cjk 槽
+    任一非 None）。启动短路判据用；兼容槽由调用方单独判（family）。"""
+    doc = state.get("region_profiles")
+    if not isinstance(doc, dict):
+        return False
+    g = doc.get("global")
+    if isinstance(g, dict):
+        for slot in g.values():
+            if isinstance(slot, dict) and (slot.get("latin") is not None
+                                           or slot.get("cjk") is not None):
+                return True
+    pages = doc.get("pages")
+    if isinstance(pages, dict):
+        for scope in pages.values():
+            if not isinstance(scope, dict):
+                continue
+            for slot in scope.values():
+                if isinstance(slot, dict) and (slot.get("latin") is not None
+                                               or slot.get("cjk") is not None):
+                    return True
+    return False
+
+
+def _profiles_with_compat_body(state, profiles=None, suppress_explicit=True):
+    """region profiles 的 resolve 输入视图（pre.4 方案 B + 增补范围 F1 压制式）。
+
+    global.body 槽替换为兼容槽现读合成（_compat_body_slot）；suppress_explicit=
+    True（缺省，resolve 视图）再做 F1 per-script 压制：对 s ∈ {latin, cjk}，底座
+    base[s] 非空（split 关：latin 与 cjk 底座均为 family 单槽双脚本；split 开：
+    latin = family、cjk = family_cjk）→ 视图中剥离该脚本的全部显式槽——全局
+    heading/secondary/control/emphasis 的 [s] 槽 + 4 页覆盖各区域（含页面级 body
+    覆盖）的 [s] 槽——该脚本全域 = 底座字体；base[s] 空 → 该脚本显式声明照常生效
+    （页 > 全局 > 底座(空) > Steam 原生），global.body[s] = 空。body 区域本身即
+    底座载体，其槽在 resolve 视图恒为合成底座（pre.5 body 解锁后显式声明与合成
+    值并存：resolve 读合成值 = 压制语义；展示视图读显式值 = 声明可见）。
+
+    suppress_explicit=False（展示视图）：声明槽原样保留；global body 走 pre.5
+    展示规则（显式值优先，无显式值回落合成底座）——/config/api/state 的 declared
+    与 payload region 块取这一档：显式值保留可见，前端（F3「被面板覆盖」badge /
+    F4 压制计数）据「声明值 × family/family_cjk/cjk_split」自行推导压制态，无需
+    新增 payload 键。
+
+    压制纯在 resolve 视图层：显式声明保留在 state 绝不销毁（底座清空即复活）。
+    浅拷贝注入，绝不修改入参、绝不回写 state——global.body 显式槽在 schema 2
+    不落盘，合成只发生在每次 resolve 前。profiles 缺失/损坏时按
+    {"global": {body: 合成槽}} 兜底：面板兼容槽字体在任何文档状态下都参与
+    body 底座（页面覆盖/显式区域声明经既有继承链消费它）。"""
+    source = profiles if isinstance(profiles, dict) else {}
+    out = dict(source)
+    g = out.get("global")
+    g = dict(g) if isinstance(g, dict) else {}
+    out["global"] = g
+    synth = _compat_body_slot(state)
+    if not suppress_explicit:
+        # pre.5 展示视图 body 规则（2026-11-24 二次修正）：declared 只显示用户
+        # 真实显式值，**不再回落底座**。旧回落规则让 body 卡在无声明时假装
+        # 「声明 = 底座」，badge 判定（declared 非空 + 底座非空）随之误挂
+        # 「被面板覆盖」（用户实测：清空注入后面板选字，正文卡无声明却挂
+        # 覆盖徽章）。如实语义：无显式值 → declared = None（「未设置」），
+        # 生效值仍走 resolve 视图（底座/继承链），声明与生效各说各话。
+        body = g.get("body")
+        g["body"] = dict(body) if isinstance(body, dict) else {
+            "latin": None, "cjk": None, "inherit": None}
+        return out
+    # resolve 视图 body 合成（pre.5 修正：per-script）：
+    # - 底座该脚本非空 → body 该脚本生效 = 底座（压制 body 显式声明，F1 语义）；
+    # - 底座该脚本空（清空字体注入/使编辑器设置生效后）→ body 该脚本显式声明
+    #   复活生效（五区域一视同仁；此前无条件整体覆盖，底座空时把编辑器写的
+    #   body 字体也覆盖没了——用户实测「使编辑器设置生效后正文不生效」根因）。
+    # 页面级 body 覆盖仍由下方剥离循环按底座空否处理。
+    body_slot = g.get("body")
+    body_view = dict(body_slot) if isinstance(body_slot, dict) else {
+        "latin": None, "cjk": None, "inherit": None}
+    for _script in ("latin", "cjk"):
+        if synth.get(_script):
+            body_view[_script] = synth[_script]
+    g["body"] = body_view
+    # ---- F1 压制（per-script）：底座该脚本非空 → 剥离该脚本全部显式槽 ----
+    pages = out.get("pages")
+    pages = dict(pages) if isinstance(pages, dict) else {}
+    out["pages"] = pages
+    for script in ("latin", "cjk"):
+        if not synth.get(script):
+            continue  # 底座该脚本为空：该脚本显式声明照常生效（不剥离）
+        for region in REGION_IDS:
+            if region == "body":
+                continue  # body = 合成底座载体（见上），不剥
+            slot = g.get(region)
+            if isinstance(slot, dict) and slot.get(script) is not None:
+                slot = dict(slot)  # 视图内置 None；入参槽原样（声明绝不销毁）
+                slot[script] = None
+                g[region] = slot
+        for page in REGION_PAGES:  # 4 页覆盖各区域（含页面级 body 覆盖）
+            scope = pages.get(page)
+            if not isinstance(scope, dict):
+                continue
+            scope = dict(scope)  # 页内未知前向兼容键随浅拷贝原样保留
+            stripped = False
+            for region in REGION_IDS:
+                slot = scope.get(region)
+                if isinstance(slot, dict) and slot.get(script) is not None:
+                    slot = dict(slot)
+                    slot[script] = None
+                    scope[region] = slot
+                    stripped = True
+            if stripped:
+                pages[page] = scope
+    return out
 
 
 def _region_capability(families):
@@ -3166,18 +3439,21 @@ def _region_profiles_for_write(state, families):
     """RPC 写路径取可写的 region profiles 文档。
 
     已有 dict 原样返回；缺失/损坏时先 normalize 重建并补齐 state 的影子键
-    （region_profiles / region_schema_version / region_mode 缺省），重建失败返回
+    （region_profiles / region_schema_version），schema 1→2 迁移产生的兼容槽回填
+    一并写入 state（方案 B：body 显式值 → family/family_cjk）；重建失败返回
     None（调用方拒绝写入、保持旧配置——设计 §10 迁移失败回滚）。"""
     doc = state.get("region_profiles") if isinstance(state, dict) else None
     if isinstance(doc, dict):
         return doc
-    profiles, _notes = normalize_region_profiles(state, capability=_region_capability(families))
+    backfill = {}
+    profiles, _notes = normalize_region_profiles(state, capability=_region_capability(families),
+                                                 compat_backfill=backfill)
     if profiles is None or not isinstance(state, dict):
         return None
+    if backfill:
+        state.update(backfill)
     state["region_profiles"] = profiles
     state["region_schema_version"] = REGION_SCHEMA_VERSION
-    if state.get("region_mode") is None:
-        state["region_mode"] = bool(profiles.get("region_mode"))
     return profiles
 
 
@@ -3228,12 +3504,17 @@ def _region_cache_names(state, families):
     return names
 
 
-def prepare_region_faces(resolved, families, server=None):
-    """区域字体准备（设计 §8.2 prepare_region_faces + 修订 6/7）。
+def prepare_region_faces(resolved, families, server=None, body_latin_full=False):
+    """区域字体准备（设计 §8.2 prepare_region_faces + 修订 6/7 + pre.4 方案 B）。
 
     对 resolved 每区域每脚本：_pick_faces（prefer_zh 语义按脚本：latin False /
     cjk True，与分槽口径一致）→ latin 槽一律 _ensure_latin_file（剔字掩码语义
     不变）/ cjk 槽 _ensure_font_file → FontServer 注册 → (url, mime, weight) 三元组。
+
+    body_latin_full（pre.4 方案 B）：真时全局 body 的 latin 槽按 1.4.x 单槽语义
+    准备——_ensure_font_file 全量 face（不剔字）+ prefer_zh=True 选面（与
+    _compat_body_slot 的 cjk_split 关语义配对，复现 1.4.23 单槽路径）；区域显式槽
+    （heading/secondary/control/emphasis）不受影响，修订 7 剔字通路照旧。
 
     返回 {"resolved", "paths", "strip"}：
     - resolved：入参的同构拷贝 + 每区域槽追加（入参绝不原地修改）：
@@ -3267,13 +3548,17 @@ def prepare_region_faces(resolved, families, server=None):
             return None, None, (None, None, None), slot_notes
         try:
             entry = families[name]
-            reg, med, bold = _pick_faces(entry, prefer_zh=(script == "cjk"))
+            # 方案 B：body 兼容槽底座在 latin_full 时按 1.4.x 单槽口径选面
+            # （prefer_zh=True，与 1.4.23 关分槽路径一致）
+            full_latin = bool(body_latin_full) and region == "body" and script == "latin"
+            reg, med, bold = _pick_faces(entry, prefer_zh=(script == "cjk") or full_latin)
             triples = []
             for face, weight in zip((reg, med, bold), (400, 500, 700)):
                 if face is None:
                     continue
-                if script == "latin":
-                    # 修订 7：区域西文槽一律走剔字通路（掩码语义不变）
+                if script == "latin" and not full_latin:
+                    # 修订 7：区域西文槽一律走剔字通路（掩码语义不变）；body 兼容槽
+                    # 底座 latin_full 时除外（1.4.x 单槽全量 face，方案 B 保真）
                     path, mime, stripped, failed = _ensure_latin_file(face)
                     if stripped:
                         strip["done"] = True
@@ -3559,17 +3844,20 @@ class Plugin:
         # 只留 CACHE_KEEP_FILES 个。反推零抽取（只做 fc-list 选面与键名拼装），
         # 字体已卸载自然跳过；没有它，上限提到 6 后重启也会保留旧文件、双槽首注入也常被误清
         families = await asyncio.to_thread(_family_map)
-        # Region Profiles 启动迁移（修订 2/3/4）：normalize/migrate 结果写回 state，
-        # 幂等；失败保持旧配置不清空（设计 §10）。capability 由 _family_map 提供
-        # （family_title 落槽归类用）；region_mode 按修订 3（zone_level>=1 → true，
-        # 首迁移自动启用；已有显式开关则以 state 为准、profiles 文档同步）。
+        # Region Profiles 启动迁移（修订 2/3/4 + pre.4 schema 2）：normalize/migrate
+        # 结果写回 state，幂等；失败保持旧配置不清空（设计 §10）。capability 由
+        # _family_map 提供（family_title 落槽归类用）；schema 1 文档的 global.body
+        # 显式值经 compat_backfill 回迁面板兼容槽（方案 B，对应兼容槽为空才回迁；
+        # 两处都有值以兼容槽为准）。state 键 region_mode 已退役：不读不写不删。
+        region_backfill = {}
         region_profiles, region_notes = normalize_region_profiles(
-            state, capability=_region_capability(families))
+            state, capability=_region_capability(families), compat_backfill=region_backfill)
         if region_profiles is not None:
-            if state.get("region_mode") is None:
-                state["region_mode"] = bool(region_profiles.get("region_mode"))
-            else:
-                region_profiles["region_mode"] = bool(state.get("region_mode"))
+            if region_backfill:
+                # 方案 B：normalize 只决定回迁值，兼容槽落盘在这里
+                state.update(region_backfill)
+                log("region profiles 迁移 schema 1→2：global.body 显式值回迁兼容槽 "
+                    + json.dumps(region_backfill, ensure_ascii=False, sort_keys=True))
             state["region_profiles"] = region_profiles
             state["region_schema_version"] = REGION_SCHEMA_VERSION
             write_state(state)
@@ -3604,14 +3892,23 @@ class Plugin:
             log(f"已保存的 CJK 槽字体 {state['family_cjk']!r} 不在系统中，清空 CJK 槽选择")
             state.pop("family_cjk", None)
             write_state(state)
-        if not family and not (state.get("cjk_split") and state.get("family_cjk")):
-            if not _region_mode_on(state):
-                return
-            # 区域模式接管：区域 CSS 不依赖兼容槽位（修订 3），按区域配置注入
-            log("区域模式启用：兼容槽位为空，按区域配置注入")
-            result = await plugin._apply(None)
-        else:
-            result = await plugin._apply(family)
+        # pre.5（1.4.26 行为对齐）：全空配置（兼容槽空且无任何显式声明）启动时
+        # 短路——不进 _apply（零注入路径会让 _inject_main 因 css 空返回 False →
+        # 记 inject_failed_at → 面板红字），与 1.4.26 的
+        # `if not family and not cjk: return` 同款语义，只是判据扩展到 region
+        # 声明层（pre.5 的清空动作会清全部声明）。
+        # 仍有声明 / 底座 → pre.4 常驻化行为不变：恒走区域路径。
+        _has_declarations = family is not None or _region_has_declarations(state)
+        if not _has_declarations:
+            # desktop_config 开 → FontServer 必须就绪：配置页/复制链接/预览全挂在
+            # 它上面，而 server 是懒启动（register/toggle/refresh 才起）——全空时
+            # 没有任何调用点会触发它，漏起 = URL 行与复制按钮消失、配置页打不开
+            # （2026-11-24 用户实测）。全空 ≠ 用户不想用配置器。
+            plugin._server.start()  # 桌面配置器常驻：服务恒就绪
+            log("启动：配置全空 → 零注入；桌面配置器常驻，字体服务已就绪"
+                f"（127.0.0.1:{plugin._server.port}）")
+            return
+        result = await plugin._apply(family)
         if not result.get("ok"):
             log(f"启动时恢复字体失败: {result.get('error')}")
             return
@@ -3696,10 +3993,12 @@ class Plugin:
         return await plugin._apply(family)
 
     async def set_cjk_font(self, family):
-        """CJK 槽位选择（主开关开时前端按语言归属调用）。
+        """CJK 槽位选择（面板「应用中文」，写兼容槽）。
 
         只写 family_cjk，不动西文槽；槽位归属完全由前端按字体语言决定，后端不做判断。
-        西文槽为空时只注入中日韩字体（见 _prepare_cjk_only）。
+        pre.4 方案 B：写完走既有 _apply 链区域重注入——body.cjk 底座现读本槽
+        （cjk_split 开时；关时中文槽不参与，与 1.4.x 单槽语义一致）；西文槽为空
+        时 body.cjk 独自承载（「西文槽为空只注入中日韩」的等价物）。
         """
         plugin = _bind(self)
         families = await asyncio.to_thread(_family_map)
@@ -3712,31 +4011,7 @@ class Plugin:
         # 西文槽为空时 _prepare 会只注入中日韩字体
         return await plugin._apply(state.get("family"))
 
-    # ---- 区域模式（Phase 2 RPC，修订 3/4）----
-
-    async def set_region_mode(self, enabled):
-        """区域模式开关（修订 3）：真 = 区域模式（build_region_css 4 页全覆盖），
-        假 = 兼容模式（1.4.23 现行为）。写 region_mode 后重注入/拆卸，逻辑复用
-        _set_split_options_inner 的区域分支（enabled=None = 不变，只返回状态）。"""
-        plugin = _bind(self)
-        return await plugin._set_split_options_inner(region_mode=enabled)
-
-    async def set_desktop_config(self, enabled):
-        """桌面配置器开关（探针 1.6.0-prerelease）：state 键 desktop_config
-        （bool，缺省 false）。照 set_region_mode 模式（_bind + 返回面板 payload）。
-        开启时确保 FontServer 在跑（config_url 需要 port + token）；关闭时不动
-        FontServer（字体 URL 还在用）。开关只控制 /config 路由组的可见性
-        （关 = 整组 404），不触发注入。"""
-        plugin = _bind(self)
-        value = bool(enabled)
-        state = read_state()
-        changed = bool(state.get("desktop_config", False)) != value
-        state["desktop_config"] = value
-        if changed:
-            write_state(state)
-        if value:
-            self._server.start()  # 幂等：已启动则原样返回
-        return plugin._payload()
+    # ---- 区域模式 RPC 已退役（pre.4 常驻化：区域注入恒开，无开关可切）----
 
     async def refresh_desktop_config(self):
         """刷新桌面配置页 URL（范围 C，面板「刷新配置页 URL」按钮的 RPC）：
@@ -3757,10 +4032,9 @@ class Plugin:
         self._server.stop()
         self._server.start()
         family = state.get("family")
-        if not _region_mode_on(state) and not family and not state.get("family_cjk"):
-            # 兼容模式且无任何槽位选择：没有已注入 CSS 可自愈，跳过重注入
-            return plugin._payload()
-        return await plugin._apply(family)  # 区域模式或任一槽位有选择：区域/兼容路径重注入
+        # pre.4 常驻化：区域路径恒开——无论兼容槽位是否有选择都重注入自愈
+        #（token 轮换使已注入 CSS 里的字体 URL 失效，重注入后恢复）
+        return await plugin._apply(family)
 
     def _bridge_call(self, coro):
         """FontServer 线程 → 插件事件循环桥（探针）：run_coroutine_threadsafe。
@@ -3772,31 +4046,18 @@ class Plugin:
         return asyncio.run_coroutine_threadsafe(coro, loop)
 
     async def _apply_region_config(self):
-        """区域配置写路径的统一收尾：区域模式开 → 走区域路径重注入；关 → 只落盘
-        （配置供切换后使用），返回当前面板状态。"""
+        """区域配置写路径的统一收尾（pre.4 常驻化）：恒走区域路径重注入（不再有
+        「模式关只落盘」分支），返回当前面板状态。"""
         plugin = _bind(self)
         state = read_state()
-        if not _region_mode_on(state):
-            return plugin._payload()
         return await plugin._apply(state.get("family"))
-
-    async def _apply_region_mode_switch(self, value):
-        """区域模式开关生效：真 → 区域路径重注入（不依赖兼容槽位）；假 → 有兼容
-        槽位选择则重注入兼容 CSS，否则拆卸现有注入。"""
-        plugin = _bind(self)
-        state_now = read_state()
-        if value:
-            return await plugin._apply(state_now.get("family"))
-        family = state_now.get("family")
-        if not family and not (state_now.get("cjk_split") and state_now.get("family_cjk")):
-            removed = await plugin._teardown_all()
-            log(f"区域模式已关闭：无兼容槽位选择，注入已拆除（{removed} 处）")
-            return plugin._payload()
-        return await plugin._apply(family)
 
     async def set_region_font(self, region, script, family=None, page=None):
         """区域字体槽设置（设计 §5.4/§9）：page=None 写 global，否则写 pages.<page>；
-        family=None = 清除该槽（回继承）。区域模式开时写完重注入，关时只落盘。"""
+        family=None = 清除该槽（回继承）。常驻化（pre.4）写完恒走区域路径重注入。
+        pre.5 body 解锁：全局 body 槽与其余四区域同构——照常可写/可清
+        （schema 2 落盘）；防呆分支已删除。面板应用仍会压制全部声明（含 body
+        显式槽），浏览器「使编辑器设置生效」可解除压制。"""
         plugin = _bind(self)
         if region not in REGION_IDS:
             return {"ok": False, "error": f"未知区域 {region!r}", **plugin._payload()}
@@ -3831,7 +4092,9 @@ class Plugin:
 
     async def reset_region(self, region, page=None):
         """重置区域配置（设计 §9）：page=None 清全局该区域（回默认继承）；page 给定
-        只清该页该区域覆盖（无覆盖 = 继承全局）。区域模式开时写完重注入。"""
+        只清该页该区域覆盖（无覆盖 = 继承全局）。常驻化（pre.4）写完恒重注入。
+        pre.5 body 解锁：全局 body 槽照常可清（与其余四区域同构），防呆分支已
+        删除；页面级 body 覆盖照常可清。"""
         plugin = _bind(self)
         if region not in REGION_IDS:
             return {"ok": False, "error": f"未知区域 {region!r}", **plugin._payload()}
@@ -3945,22 +4208,23 @@ class Plugin:
 
     async def set_split_options(self, cjk_split=None, synth_weight_none=None,
                                 preview_level=None, expand_level=None, preview=None,
-                                preview_cache_mb=None, region_mode=None):
-        """分槽开关入口：包一层计时，实际逻辑在 _set_split_options_inner。"""
+                                preview_cache_mb=None):
+        """分槽开关入口：包一层计时，实际逻辑在 _set_split_options_inner。
+        （pre.4 常驻化：region_mode 形参已随开关一并移除。）"""
         plugin = _bind(self)  # Decky 3.3.1 可能把类本身当 self 传进来，先回落到实例
         t0 = time.monotonic()
         try:
             return await plugin._set_split_options_inner(
                 cjk_split=cjk_split, synth_weight_none=synth_weight_none,
                 preview_level=preview_level, expand_level=expand_level, preview=preview,
-                preview_cache_mb=preview_cache_mb, region_mode=region_mode,
+                preview_cache_mb=preview_cache_mb,
             )
         finally:
             log(f"[耗时] 分槽开关调用合计（cjk_split={cjk_split}）: {_elapsed_ms(t0)} ms")
 
     async def _set_split_options_inner(self, cjk_split=None, synth_weight_none=None,
                                 preview_level=None, expand_level=None, preview=None,
-                                preview_cache_mb=None, region_mode=None):
+                                preview_cache_mb=None):
         """分槽注入的主/子开关（持久化）。参数都可选，None = 不变。
 
         子开关默认值（主开关开启时）：synth_weight_none 缺省视为开。
@@ -3969,23 +4233,20 @@ class Plugin:
         都是纯前端渲染开关，不影响注入 CSS：变化时只落盘、不重新注入。
         preview（旧布尔参数）兼容保留：true → 2（方案 B）、false → 0；
         与 preview_level 同时传入时以 preview_level 为准。
-        主开关切到关：清空西文 / 中日韩两个槽位（含注入记账）并拆除当前注入，
-        重开后两槽均为空、不自动恢复旧选择。
-        影响注入 CSS 的开关变化（剔字掩码版本 / Motiva Sans / synthesis 行）
-        会按当前字体重新注入一次；没有已选字体时只落盘，不注入。
+        cjk_split 切到关：清空西文 / 中日韩两个槽位（含注入记账），重开后两槽
+        均为空、不自动恢复旧选择。
         preview_cache_mb（预览子集缓存字节上限 1-30MB，默认 8）是纯缓存设置：
         只落盘、不参与 changed，绝不触发按当前字体重新注入。
-        region_mode（修订 3，前端开关接线）：区域模式开关（state 键）。变化时按
-        「真 = 区域路径重注入（不依赖兼容槽位）/ 假 = 兼容路径重注入或拆卸」生效。
-        """
+        pre.4 常驻化（方案 B）：影响注入 CSS 的开关变化（cjk_split /
+        synth_weight_none）一律直接走区域重注入，立即生效——不再区分兼容/区域
+        路径，也不再有「模式开关」分支（region_mode 形参随开关一并移除；
+        region_mode state 键退役不读不删）。"""
         plugin = _bind(self)
         state = read_state()
         changed = False
         turned_off = False
         levels_changed = False
         cache_changed = False
-        region_changed = False
-        region_value = None
         if cjk_split is not None:
             value = bool(cjk_split)
             turned_off = bool(state.get("cjk_split")) and not value
@@ -4019,41 +4280,24 @@ class Plugin:
             if _preview_cache_mb_of(state) != value:
                 cache_changed = True
             state["preview_cache_mb"] = value
-        if region_mode is not None:
-            # 修订 3：区域模式开关（state 键）。profiles 文档已有则同步，保持一致。
-            region_value = bool(region_mode)
-            region_changed = bool(state.get("region_mode") or False) != region_value
-            state["region_mode"] = region_value
-            doc = state.get("region_profiles")
-            if isinstance(doc, dict):
-                doc["region_mode"] = region_value
-        if not (changed or levels_changed or cache_changed or region_changed):
+        if not (changed or levels_changed or cache_changed):
             return plugin._payload()
         write_state(state)
         log(f"分槽开关更新：cjk_split={state.get('cjk_split')} "
             f"synth_weight_none={state.get('synth_weight_none', True)} "
             f"preview_level={_preview_level_of(state)} expand_level={_expand_level_of(state)} "
-            f"preview_cache_mb={_preview_cache_mb_of(state)} "
-            f"region_mode={bool(state.get('region_mode') or False)}")
+            f"preview_cache_mb={_preview_cache_mb_of(state)}")
         if turned_off:
-            # 两个槽位已清空：拆除现有注入（复用 reset_font 的拆卸顺序；
-            # 不停字体服务，重开开关选字时 register 会按需自起）
-            removed = await plugin._teardown_all()
-            log(f"按语言注入已关闭：西文/中日韩槽位已清空，注入已拆除（{removed} 处）")
-            if region_changed and bool(state.get("region_mode")):
-                # 同调用切到区域模式：区域 CSS 不依赖兼容槽位，拆完直接按区域注入
-                return await plugin._apply(None)
-            return plugin._payload()
-        if region_changed:
-            # 区域模式开关：真 = 区域路径重注入；假 = 兼容路径重注入或拆卸
-            return await plugin._apply_region_mode_switch(region_value)
+            # pre.4 常驻化：槽位已清空也不再拆卸——直接区域重注入（全空配置 =
+            # Steam 原生退化，只剩基线规则）；兼容槽变化经同一条区域链生效（方案 B）
+            log("按语言注入已关闭：西文/中日韩槽位已清空，区域 CSS 重注入")
+            return await plugin._apply(None)
         if not changed:
             # 只有预览档位变化：不影响注入 CSS，无需重新注入
             return plugin._payload()
+        # cjk_split / synth_weight_none 开关切换后直接走区域重注入（方案 B，立即生效）
         state_now = read_state()
         family = plugin._family or state_now.get("family")
-        if not family and not (state_now.get("cjk_split") and state_now.get("family_cjk")):
-            return plugin._payload()
         return await plugin._apply(family)
 
     async def _teardown_all(self):
@@ -4069,21 +4313,144 @@ class Plugin:
         plugin._detail = {}
         return removed
 
-    async def reset_font(self):
-        plugin = _bind(self)
-        removed = await plugin._teardown_all()
+    async def _clear_all_font_config(self, reason):
+        """「清空字体注入」的清空实现（不改注入，只清 state + 落盘）。
+
+        清空范围（增补范围 F2 口径原样保留）：
+        ① 兼容槽（state.family / family_cjk，方案 B 的 body 底座来源）；
+        ② 全局 4 区域显式槽（heading/secondary/control/emphasis 的 latin/cjk/
+           inherit 全清，回区域默认继承——与 reset_region 全局同款语义）；全局
+           body 槽一并清（pre.5 body 解锁后它是合法声明，两个默认动作都该清）；
+        ③ 4 页覆盖（pages 四页的 REGION_IDS 覆盖键移除；页内未知前向兼容键与
+           未知页面原样保留）。
+        先走 _region_profiles_for_write（schema 1 迁移可能回填兼容槽）再清兼容槽，
+        保证迁移回填值也被本次清空。分槽三开关原样保留。
+        返回 (state, profiles)；profiles 为 None 表示 region 文档结构损坏（清空
+        只完成了兼容槽部分，调用方按既有口径记日志）。"""
         state = read_state()
-        # 恢复默认 = 清空两个槽位；不动任何开关（分槽三开关原样保留）
+        families = await asyncio.to_thread(_family_map)
+        profiles = _region_profiles_for_write(state, families)
+        if profiles is not None:
+            g = profiles.get("global")
+            if isinstance(g, dict):
+                for region in REGION_IDS:
+                    g[region] = _region_slot_default(region)
+            pages = profiles.get("pages")
+            if isinstance(pages, dict):
+                for page in REGION_PAGES:
+                    scope = pages.get(page)
+                    if isinstance(scope, dict):
+                        for region in REGION_IDS:
+                            scope.pop(region, None)
+        # ① 兼容槽最后清：schema 1 迁移回填（若发生）一并清掉，不复活旧底座
         state.pop("family", None)
         state.pop("family_cjk", None)
-        state.pop("inject_at", None)
-        state.pop("inject_failed_at", None)
-        state.pop("heal_at", None)
         write_state(state)
-        plugin._server.stop()
-        payload = plugin._payload()
-        payload["removed"] = removed
-        return payload
+        if profiles is not None:
+            log(f"{reason}：兼容槽 + 全局 5 区域显式槽 + 4 页覆盖已清空"
+                "（未知前向兼容键保留）；被底座压制的显式声明一并销毁")
+        else:
+            log(f"{reason}：兼容槽已清空；region 文档结构损坏未能清区域显式槽"
+                "（保持旧配置，设计 §10 失败回滚）")
+        return state, profiles
+
+    async def clear_base_font(self):
+        """使编辑器设置生效（UI 名；RPC clear_base_font，pre.5 范围 A：清底座复活精修）。
+
+        只做一件事：清空兼容槽（state.family / family_cjk = 方案 B 的 body 底座
+        来源）→ 单次 `_apply(None)` 区域重注入。**绝不动** region_profiles 的任何
+        显式声明、不动三个分槽开关、不 teardown、不停字体服务、不清注入记账。
+
+        语义（三态闭环的中间态）：底座清空 → F1 压制自动解除（压制视图 per-script
+        判底座空即不剥离，既有机制零改动）→ 浏览器里写好的区域显式声明复活生效。
+        与「重置」（reset_font，全清：底座 + 全部声明）的区别就是声明保留。
+
+        面板侧不加入口（手柄用户由「清空字体注入」覆盖需求——无声明时清底座 ≈ 全清
+        空态，避免面板多按钮并存）；浏览器编辑器「使编辑器设置生效」按钮经
+        POST /config/api/clear_base_font 调用本实现（双入口一实现）。
+
+        兼容槽为空时幂等无害（仍走一次重注入，等于刷新）。
+        返回值口径与 reset_font 一致：`_apply` 的最新面板 payload。"""
+        plugin = _bind(self)
+        state = read_state()
+        had_latin = bool(state.get("family"))
+        had_cjk = bool(state.get("family_cjk"))
+        state.pop("family", None)
+        state.pop("family_cjk", None)
+        write_state(state)
+        if had_latin or had_cjk:
+            log("使编辑器设置生效（清底座）：兼容槽已清空，区域显式声明保留并复活生效")
+        else:
+            log("使编辑器设置生效（清底座）：兼容槽本已为空，重注入刷新")
+        # pre.5（记账修正）：清底座后若声明也全空 → 全空配置 → 零注入路径。
+        # 不走 _apply（空 css 会让 _inject_main 返回 False → 记 inject_failed_at
+        # → 面板红字），改走 1.4.26 拆卸口径（teardown + 清记账）。
+        if not _region_has_declarations(state):
+            removed = await plugin._teardown_region_all()
+            st = read_state()
+            st.pop("inject_at", None)
+            st.pop("inject_failed_at", None)
+            st.pop("heal_at", None)
+            write_state(st)
+            payload = plugin._payload()
+            payload["removed"] = removed
+            log("使编辑器设置生效：声明也为空 → 全空态，零注入（系统字体设置生效）")
+            return payload
+        return await plugin._apply(None)
+
+
+    async def reset_font(self):
+        """清空字体注入（pre.5 最终语义；注入生命周期照抄 1.4.26 reset_font）。
+
+        清空范围（声明层，同 _clear_all_font_config）：兼容槽 + 全局 5 区域显式
+        槽 + 4 页覆盖——pre.5 声明清理扩展，1.4.26 只有兼容槽。
+
+        注入生命周期（照抄 1.4.26：_teardown_all + 清记账 + 停服务）：
+        ① 拆卸：停弹窗监听 / 取消动态注入任务 / 停注入窗口 / _remove_all 移除
+           全部已注入样式（main + qam + menu + toasts），清内存态（_css /
+           _css_pages / _family / _detail）；
+        ② 清记账：inject_at / inject_failed_at / heal_at 三键全清（状态卡回
+           「尚未注入」，不残留红字——1.4.26 同款）；
+        ③ 停字体服务（_server.stop()）：desktop_config 关时照 1.4.26 停（重选字
+           时 register 按需自起）；desktop_config 开时保留——FontServer 同时承载
+           桌面配置器（/config 页、复制链接、预览），停了会把浏览器编辑器一起拆掉
+           （2026-11-24 用户实测后修正）；
+        ④ **不走 _apply**：1.4.26 的关键差异。经 _apply 的零注入路径会让
+           `_inject_main` 因 css 为空 return False → `_mark_inject(False)` 记
+           inject_failed_at → 面板挂「注入失败」红字（用户实测截图确认）。
+           1.4.26 的 reset 根本不发注入，直接拆卸 + 清账返回——移植该行为。
+
+        视觉语义：不产出任何 CSS 规则 = Steam CEF 的 font-family 不被覆盖，
+        用户系统 fontconfig 的传递链原样生效（用户配的 noto sans）。
+        桌面配置器 POST /config/api/reset_all 转发到本实现（双入口一实现）。"""
+        plugin = _bind(self)  # Decky 可能传类（self=type，_main 有实证）——一律经
+        # _bind 拿实例，后续调用全部走 plugin.*（self.* 会 TypeError，实测踩坑）
+        try:
+            log("reset_font 被调用（清空字体注入）")
+            # 声明层清理（pre.5 扩展：含 region_profiles 全清）
+            await plugin._clear_all_font_config("清空字体注入")
+            # 注入生命周期（1.4.26 移植：拆卸 + 清记账 + 停服务，不走 _apply）
+            removed = await plugin._teardown_region_all()
+            state = read_state()
+            state.pop("inject_at", None)
+            state.pop("inject_failed_at", None)
+            state.pop("heal_at", None)
+            write_state(state)
+            # pre.5 桌面配置器常驻（用户裁定）：FontServer 恒保留——承载 /config
+            # 页、复制链接、预览；停服务 = 浏览器编辑器一起被拆（实测踩坑）。
+            # 1.4.26 的「reset 停服务」随常驻化退役（当时无配置器概念）。
+            log("桌面配置器常驻：字体服务保留（配置页与预览依赖它）")
+            payload = plugin._payload()
+            payload["removed"] = removed
+            log(f"清空字体注入完成：拆卸 {removed} 处样式，记账已清，字体服务已停"
+                "（重选字时自起）")
+            return payload
+        except Exception as exc:
+            # 兜底：异常细节直接回到面板（不再哑失败），后端留 traceback 日志
+            import traceback as _tb
+            log(f"清空字体注入异常: {exc}\n{_tb.format_exc()}")
+            return {"ok": False, "error": f"清空字体注入失败: {exc}",
+                    **plugin._payload()}
 
     async def clear_history(self):
         """清空字体使用历史（持久化）。不动任何已选字体与开关。"""
@@ -4096,12 +4463,7 @@ class Plugin:
 
     async def reapply(self):
         plugin = _bind(self)
-        state = read_state()
-        if _region_mode_on(state):
-            # 区域模式：区域 CSS 不依赖兼容槽位选择
-            return await plugin._apply(plugin._family)
-        if not plugin._family and not state.get("family_cjk"):
-            return {"ok": False, "error": "当前没有选择字体", "error_key": "err.noSelection", **plugin._payload()}
+        # pre.4 常驻化：区域 CSS 不依赖兼容槽位选择，恒可重注入
         return await plugin._apply(plugin._family)
 
     async def on_ui_loaded(self):
@@ -4176,9 +4538,19 @@ class Plugin:
             state["mode"] = MODE_EXTRACT
             write_state(state)
 
-            # 主界面同步注入（快），QAM/MainMenu 需要发现 uid，放后台，不阻塞切换
-            injected = await self._inject_main()
-            self._mark_inject(bool(injected))
+            # 主界面同步注入（快），QAM/MainMenu 需要发现 uid，放后台，不阻塞切换。
+            # pre.5 记账修正：空 CSS（零注入态）三键全清（状态卡回「尚未注入」）——
+            # 零注入是预期行为，既不是失败（红字）也不是已注入（蓝字），与
+            # 1.4.26 reset_font 清账后口径一致。有 CSS 才走正常记账。
+            if self._css:
+                injected = await self._inject_main()
+                self._mark_inject(bool(injected))
+            else:
+                st = read_state()
+                st.pop("inject_at", None)
+                st.pop("inject_failed_at", None)
+                st.pop("heal_at", None)
+                write_state(st)
             await self._cancel_dyn()
             self._dead_tabs.clear()
             self._dyn_task = asyncio.create_task(self._inject_dynamic_all())
@@ -4226,49 +4598,34 @@ class Plugin:
     def _prepare(self, family, family_cjk=None):
         """把选中字体准备成一段 CSS。任何失败都直接抛异常，调用方尚未拆旧样式。
 
-        family 为 None（西文槽为空）时，若中日韩槽有字体，则只注入中日韩字体。
-        区域模式（region_mode 真）走 _prepare_region 新路径：CSS 由 build_region_css
-        合成（4 页全覆盖），兼容单/双槽路径完全不走（两模式不叠加，§6.4/§13）。
+        pre.4 常驻化：永远走区域路径 _prepare_region——CSS 由 build_region_css
+        合成（4 页全覆盖）；兼容单/双槽路径（_prepare_extract/_prepare_cjk_only/
+        _build_css）休眠保留、不再被运行时调用（两模式不叠加，§6.4/§13）。
+        全局 body 底座由 _prepare_region 从兼容槽现读合成（方案 B）：set_font /
+        set_cjk_font 先写 state.family/family_cjk 再进本链，重注入即生效（静默
+        无效洞闭合）。family/family_cjk 形参仅为兼容既有调用签名保留（区域路径
+        以 state 为单源，不再读 state 键 region_mode——该键已退役不读不删）。
         """
         state = read_state()
-        if _region_mode_on(state):
-            return self._prepare_region(state)
-        split_on = bool(state.get("cjk_split"))
-        # synth_weight_none 已独立于 cjk_split，无论主开关是否开启都读取（缺省=开）
-        synth_none = bool(state.get("synth_weight_none", True))
-        families = _family_map()
-        entry_cjk = None
-        if family_cjk is None:
-            family_cjk = state.get("family_cjk")
-        if split_on and family_cjk:
-            entry_cjk = families.get(family_cjk)
-            if entry_cjk is None:
-                # CJK 槽指向已卸载的字体：按「跟随系统」处理（启动校验负责清键）
-                log(f"CJK 槽字体 {family_cjk!r} 不在系统中，本次按跟随系统处理")
-                family_cjk = None
-        if not family:
-            if split_on and entry_cjk is not None:
-                return self._prepare_cjk_only(family_cjk, entry_cjk, synth_none)
-            raise _KeyedError("err.noSlots", message="没有选择西文字体，中日韩槽也为空")
-        entry = families.get(family)
-        if entry is None:
-            raise _KeyedError("err.noFamily", [family], message=f"系统里没有字体 {family}")
-        chain = _fallback_families(
-            families, family, entry["zh"], split_on=split_on, cjk_family=family_cjk
-        )
-        return self._prepare_extract(
-            family, entry, chain,
-            split_on=split_on, family_cjk=family_cjk, entry_cjk=entry_cjk,
-            synth_none=synth_none,
-        )
+        return self._prepare_region(state)
 
     def _prepare_region(self, state):
-        """区域模式 CSS 准备（Phase 2 新路径，4 页全覆盖）。致命失败直接抛异常
-        （调用方尚未拆旧样式，旧注入原样保留——_apply 先准备后拆旧顺序不变）；
-        单区域/单脚本失败已在 prepare_region_faces 降级为继承正文 + note，不中断。
+        """区域 CSS 准备（Phase 2 新路径，pre.4 常驻化后为唯一运行时路径，4 页全覆盖）。
+        致命失败直接抛异常（调用方尚未拆旧样式，旧注入原样保留——_apply 先准备后
+        拆旧顺序不变）；单区域/单脚本失败已在 prepare_region_faces 降级为继承正文
+        + note，不中断。
 
+        - 方案 B：resolve 前合成全局 body 槽——global.body 显式槽不存储/不落盘，
+          每次 prepare 从兼容槽现读（_compat_body_slot / _profiles_with_compat_body，
+          浅拷贝注入 resolve 输入）：面板应用（set_font/set_cjk_font 写兼容槽）→
+          既有 _apply 链 → 区域 CSS 重注入即生效（静默无效洞闭合，无需新增 RPC）；
+        - 增补范围 F1（压制式，per-script）：resolve 输入为压制视图（缺省
+          suppress_explicit=True）——底座该脚本非空时剥离该脚本全部显式槽
+          （全局 4 区域 + 4 页覆盖），该脚本全域 = 底座字体；底座该脚本为空时
+          显式声明照常生效。显式声明保留在 state 绝不销毁；
         - 对 4 页：resolve_page_profile → prepare_region_faces → build_region_css
-          （内部经 resolve_selector_rules 取 verified 规则）；
+          （内部经 resolve_selector_rules 取 verified 规则）；cjk_split 关时 body
+          latin 槽按 1.4.x 单槽语义走全量 face（body_latin_full）；
         - css_pages = {page: css} 全 4 页；css = main 页 CSS（兼容既有读点；
           _css_for(tab) 按 tab 归属页面调度，同一 tab 只注入一份最终 CSS）；
         - heading_fallback 标记随 detail 返回（payload 取 main 页，修订 1 显式提示）；
@@ -4276,7 +4633,10 @@ class Plugin:
           MiB 上限（_prune_font_cache 内置）。
         """
         families = _family_map()
-        profiles = state.get("region_profiles")
+        # 方案 B：全局 body 底座 = 兼容槽现读合成（浅拷贝注入，绝不写回 state）
+        body_synth = _compat_body_slot(state)
+        profiles = _profiles_with_compat_body(state, state.get("region_profiles"))
+        body_latin_full = bool(body_synth["latin_full"])
         # 裁决 1：区域规则与兼容模式对齐禁用假加粗（synth_weight_none 缺省=开）
         synth_none = bool(state.get("synth_weight_none", True))
         css_pages = {}
@@ -4294,7 +4654,7 @@ class Plugin:
                 1 for region in REGION_IDS
                 if (resolved.get(region) or {}).get("latin")
                 or (resolved.get(region) or {}).get("cjk"))
-            prep = prepare_region_faces(resolved, families)
+            prep = prepare_region_faces(resolved, families, body_latin_full=body_latin_full)
             prepared = prep["resolved"]
             for path in prep["paths"]:
                 if path not in seen_paths:
@@ -4312,6 +4672,36 @@ class Plugin:
         _prune_font_cache([p for p in all_paths if _is_cache_file(p)], keep)
         for note in notes_all:
             log(note)
+        # ---- 零注入判定（清空字体注入 = 真零注入，系统 fontconfig 生效）----
+        # 全空（4 页 5 区域显式槽全空 + 兼容槽空 = 底座空）时**不产出任何 CSS 规则**：
+        # Steam CEF 不被 font-family 覆盖，用户 fontconfig 的传递链原样生效
+        # （1.4.26 空配置语义对齐）。此前恒发一条
+        # `html body,html body *{font-family:var(--dfp-font-body)!important}`，
+        # 空 faces 时 --dfp-font-body = REGION_FALLBACK_CHAIN（Motiva Sans 领头），
+        # 会盖掉系统字体设置——复核报告 pre.4 §七 P3-B 记为「语义注记」，
+        # 用户实测确认不视觉等效，此处修正为真零注入。
+        empty_inject = (resolved_count == 0
+                        and not body_synth.get("latin")
+                        and not body_synth.get("cjk"))
+        if empty_inject:
+            css_pages = {page: "" for page in REGION_PAGES}
+            log("区域模式 CSS 准备完成：全空配置 → 零注入（不覆盖系统字体设置，"
+                "fontconfig 传递链原样生效）")
+            return {
+                "css": "",
+                "css_pages": css_pages,
+                "heading_fallback": False,
+                "heading_fallback_pages": {page: False for page in REGION_PAGES},
+                "region_resolved_count": 0,
+                "region_notes": notes_all,
+                "strip": strip,
+                "fallback": list(REGION_FALLBACK_CHAIN),
+                "empty_inject": True,
+                # 兼容 payload 既有键
+                "regular": None, "medium": None, "bold": None, "cjk": None,
+                "full_backfill": False, "split": False,
+                "synth_none": synth_none, "zh": None,
+            }
         degraded_pages = sorted(p for p, flag in heading_flags.items() if flag)
         log(f"区域模式 CSS 准备完成：{len(css_pages)} 页全覆盖，显式槽位 {resolved_count} 个，"
             f"heading 字重降级页：{degraded_pages or '无'}，剔字 {'发生' if strip['done'] else '未发生'}"
@@ -4337,7 +4727,9 @@ class Plugin:
         }
 
     def _prepare_cjk_only(self, family_cjk, entry_cjk, synth_none):
-        """只有中日韩槽、西文槽为空：中日韩字体单独作为主字体注入（不剔字、不回填）。
+        """休眠:pre.4 常驻化后仅区域路径在用;删除 = 合并批(与 1.4.24 D 批 noSampleGlyphs 宿主迁移同做)。
+
+        只有中日韩槽、西文槽为空：中日韩字体单独作为主字体注入（不剔字、不回填）。
 
         字体栈 = [中日韩内部族, Motiva Sans, system-ui, sans-serif]。Motiva Sans 保留
         Steam 自带的 PUA 图标字形，与分槽路径的回退链一致。
@@ -4385,7 +4777,9 @@ class Plugin:
 
     def _prepare_extract(self, family, entry, chain, split_on=False, family_cjk=None,
                          entry_cjk=None, synth_none=False):
-        """抽取 face 并生成 CSS。
+        """休眠:pre.4 常驻化后仅区域路径在用;删除 = 合并批(与 1.4.24 D 批 noSampleGlyphs 宿主迁移同做)。
+
+        抽取 face 并生成 CSS。
 
         - 主开关关：单槽 1.4.2 路径（zh 优先选面、不剔字、不注册 medium、
           无 Motiva Sans / synthesis，回退链逐字节同旧版）；
@@ -4525,7 +4919,9 @@ class Plugin:
 
     @staticmethod
     def _build_css(latin_faces, cjk_faces, full_faces, chain, synth_none=False):
-        """生成注入 CSS（唯一入口）。
+        """休眠:pre.4 常驻化后仅区域路径在用;删除 = 合并批(与 1.4.24 D 批 noSampleGlyphs 宿主迁移同做)。
+
+        生成注入 CSS（休眠期仍受 8 组合字节门禁守护：休眠代码零漂移 = pre.3 = 1.4.23）。
 
         内部族方案：西文槽 @font-face 挂 INTERNAL_FAMILY，CJK 槽挂 INTERNAL_FAMILY_CJK；
         西文槽剔字且 CJK 槽空时，西文字体的完整版 face 额外挂 INTERNAL_FAMILY_FULL
@@ -4579,10 +4975,9 @@ class Plugin:
     def _css_for(self, tab):
         """per-tab CSS 调度：按 tab 名归属页面取该页 CSS（_page_of_tab）。
 
-        页面缺失（或兼容模式，_css_pages 恒空）时回落 self._css——兼容模式行为与
-        1.4.23 完全一致（注入的仍是 _build_css 产物，逐字节相同）。区域模式 4 页
-        全覆盖，每页一份 build_region_css 产物，同一 tab 只注入一份最终 CSS
-        （设计 §6.4/§8.3：旧全局规则与新区域规则不同时叠加）。"""
+        pre.4 常驻化：区域路径 4 页全覆盖，每页一份 build_region_css 产物，同一
+        tab 只注入一份最终 CSS（设计 §6.4/§8.3：与休眠的兼容 CSS 不同时叠加）；
+        页面键缺失时回落 self._css（= main 页产物，防御分支）。"""
         page = _page_of_tab(tab)
         css = self._css_pages.get(page)
         return css if css else self._css
@@ -4653,6 +5048,25 @@ class Plugin:
             self._mark_inject(True, source)
             return True
         return False
+
+    async def _teardown_region_all(self):
+        """1.4.26 _teardown_all 的 pre.5 等价物：常驻化后区域路径的统一拆卸。
+
+        差异（vs 1.4.26 _teardown_all）：多停弹窗监听（1.4.26 时代 toast 注入
+        是 1.4.19+ 加的，其 _teardown_all 实际也含 _stop_toast_watcher——见
+        _unload 的同款序列）；多清 _css_pages（pre.5 四页 CSS 记账）。其余逐字
+        对齐：_cancel_dyn → _stop_window → _remove_all → 清内存态。返回移除
+        的样式条数。不停字体服务（调用方决定——reset 停，_unload 也停）。"""
+        plugin = _bind(self)
+        await plugin._stop_toast_watcher()
+        await plugin._cancel_dyn()
+        await plugin._stop_window()
+        removed = await plugin._remove_all()
+        plugin._css = None
+        plugin._css_pages = {}
+        plugin._family = None
+        plugin._detail = {}
+        return removed
 
     async def _remove_all(self):
         items = list(self._hit.items())
@@ -4957,13 +5371,23 @@ class Plugin:
         state = read_state()
         favorites = _clean_favorites(state)
         inject_level, inject_stamp = _inject_status(state)
-        # 区域模式状态块（Phase 2 契约，与前端 JSDoc 单点同步）：mode 取 state 键
-        # （运行时唯一口径）；global/pages 为 normalize 后文档（结构损坏时 None，
-        # 不伪造配置）；heading_fallback 取最近一次区域准备的 main 页标记（修订 1
-        # 显式提示，禁止静默失效）；registry_version 取代码内常量（修订 4）。
+        # 区域模式状态块（Phase 2 契约，与前端 JSDoc 单点同步）：pre.4 常驻化后
+        # mode 恒 true（字段保留 schema 兼容；state 键 region_mode 已退役，不读
+        # 不删）；global/pages 为 normalize 后文档（结构损坏时 None，不伪造配置），
+        # global.body 声明值现读兼容槽合成（方案 B，浅拷贝注入不落盘）；
+        # heading_fallback 取最近一次区域准备的 main 页标记（修订 1 显式提示，
+        # 禁止静默失效）；registry_version 取代码内常量（修订 4）。
         region_norm, _region_notes = normalize_region_profiles(state)
+        if region_norm is not None:
+            # 增补范围 F1：payload 的 global/pages 取展示视图（声明值原样保留 +
+            # global.body 现读合成底座）——压制只作用于 resolve 视图层
+            # （_prepare_region / _config_state 的 effective），前端据
+            # family/family_cjk/cjk_split × 声明值自行推导压制态
+            # （F3「被面板覆盖」badge / F4 压制计数）
+            region_norm = _profiles_with_compat_body(state, region_norm,
+                                                     suppress_explicit=False)
         region = {
-            "mode": bool(state.get("region_mode") or False),
+            "mode": True,  # 常驻化：区域注入恒开（字段保留 schema 兼容）
             "schema_version": REGION_SCHEMA_VERSION,
             "global": region_norm["global"] if region_norm else None,
             "pages": region_norm["pages"] if region_norm else None,
@@ -4972,9 +5396,10 @@ class Plugin:
         }
         # 桌面配置器（探针）：开关状态 + 配置页完整 URL（开且 FontServer 在跑才有值；
         # 面板状态行直接展示这个 URL）。token 复用 FontServer 自身令牌（与字体 URL 同源）。
-        desktop_config = bool(state.get("desktop_config", False))
+        # pre.5 常驻化：恒开启（desktop_config state 键退役，region_mode 同款先例）。
+        desktop_config = True
         config_url = None
-        if desktop_config and self._server.running:
+        if self._server.running:
             config_url = f"http://127.0.0.1:{self._server.port}/config/?token={self._server.token}"
         # 分槽开关状态：family_cjk 取 state 原值（主开关关闭时槽位即被清空，重开后为跟随系统），
         # 子开关默认值与 _prepare 同口径（synth_weight_none 缺省=开）

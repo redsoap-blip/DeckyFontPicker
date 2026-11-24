@@ -55,10 +55,11 @@
      * @property {string[]} favorites
      * @property {string[]} history
      * @property {{port: (number|null), tabs: (number|null), error: string}} cef
-     * @property {RegionState|null} region 区域模式状态块（Phase 2 契约：mode/schema_version/
-     *   global/pages/heading_fallback/registry_version；global/pages 结构损坏时为 null）
-     * @property {boolean} [desktop_config] 桌面配置器开关（state 键，缺省 false）
-     * @property {string|null} [config_url] 桌面配置页完整 URL（开关开且 FontServer 在跑才有值）
+     * @property {RegionState|null} region 区域状态块（Phase 2 契约：mode/schema_version/
+     *   global/pages/heading_fallback/registry_version；global/pages 结构损坏时为 null；
+     *   常驻化（1.6.0-pre.4）后 mode 恒 true，前端不读）
+     * @property {boolean} [desktop_config] 桌面配置器（pre.5 常驻化：恒 true，state 键退役）
+     * @property {string|null} [config_url] 桌面配置页完整 URL（FontServer 在跑即有值）
      */
     /**
      * 区域槽位：{latin, cjk, inherit?}。latin/cjk = 字体族名字符串或 null（null = 继承）；
@@ -71,7 +72,7 @@
     /**
      * payload.region（与 main.py _payload 的 region 块逐字段对齐，单点同步）。
      * @typedef {Object} RegionState
-     * @property {boolean} mode
+     * @property {boolean} mode 恒 true（常驻化后字段保留仅为 schema 兼容，前端不再读）
      * @property {number} schema_version
      * @property {Object.<string, RegionSlot>|null} global
      * @property {Object.<string, Object.<string, RegionSlot>>|null} pages
@@ -209,7 +210,7 @@
             "noResult": "没有匹配的字体（主名和别名都查过了）。",
             "loadMore": "加载更多",
             "loadMoreRemaining": "加载更多（还剩 {0} 款）",
-            "restoreDefault": "恢复 Steam 默认字体",
+            "restoreDefault": "清空字体注入",
             "err.noFamily": "系统里没有字体 {0}",
             "err.noSelection": "当前没有选择字体",
             "err.noSlots": "没有选择西文字体，中日韩槽也为空",
@@ -249,8 +250,6 @@
             "menuCancel": "按 B 返回取消，不做任何更改",
             "descLatinStrip": "仅取其西文字形（自动剔除汉字）",
             "descCjkNone": "该字体不含中文字形",
-            "regionMode": "区域模式",
-            "regionModeNote": "开启后注入按语义区域与页面分别配置；关闭 = 与 1.4.23 完全一致",
             "regionTitle": "区域字体",
             "region.heading": "标题",
             "region.body": "正文",
@@ -265,12 +264,16 @@
             "followBody": "跟随正文",
             "followRegion": "跟随 {0}",
             "refreshConfigUrl": "刷新配置页 URL",
-            "refreshConfigUrlNote": "端口/token 将重置，已注入字体会短暂回退后自动恢复",
             "copyConfigUrl": "复制配置页地址",
-            "pageCovered": "已覆盖 {0} 个区域",
-            "pageNone": "未覆盖（全部跟随全局）",
+            "pageCovered": "{0} 处单独设置",
+            "regionSuppressed": "有 {0} 处浏览器字体设置未生效（面板字体优先；重置将一并清除）",
+            "pageNone": "未单独设置（跟随全局）",
             "pageAreasTitle": "页面覆盖",
-            "headingFallbackNote": "标题区域暂无精确映射，已按字重路由",
+            "headingFallbackNote": "标题暂无专属字体，当前跟随正文",
+            "copyConfigUrlDone": "已复制配置页地址",
+            "desktopConfig": "桌面配置器",
+            "desktopConfigNote": "使用浏览器编辑字体注入",
+            "configUrlPrefix": "配置页地址：",
             "diagBtn": "检查区域映射",
             "diagRunning": "正在检查…",
             "diagMeta": "目标页 {0}（tab：{1}）· Steam {2} · registry {3}",
@@ -340,7 +343,7 @@
             "noResult": "No matching fonts (searched both names and aliases).",
             "loadMore": "Load more",
             "loadMoreRemaining": "Load more ({0} left)",
-            "restoreDefault": "Restore Steam default font",
+            "restoreDefault": "Clear font injection",
             "err.noFamily": "Font not found on system: {0}",
             "err.noSelection": "No font selected",
             "err.noSlots": "No Latin or CJK font selected",
@@ -380,8 +383,6 @@
             "menuCancel": "Press B to go back and cancel without changing anything",
             "descLatinStrip": "Latin glyphs only (CJK characters stripped)",
             "descCjkNone": "This font has no Chinese glyphs",
-            "regionMode": "Region mode",
-            "regionModeNote": "When on, injection is configured per semantic region and page; off = identical to 1.4.23",
             "regionTitle": "Region fonts",
             "region.heading": "Heading",
             "region.body": "Body",
@@ -396,12 +397,16 @@
             "followBody": "Follow body",
             "followRegion": "Follow {0}",
             "refreshConfigUrl": "Refresh config page URL",
-            "refreshConfigUrlNote": "Port/token will be reset; injected fonts fall back briefly, then recover automatically",
             "copyConfigUrl": "Copy config page URL",
-            "pageCovered": "{0} region(s) set",
-            "pageNone": "No overrides (all follow global)",
+            "pageCovered": "{0} individually set",
+            "regionSuppressed": "{0} browser font setting(s) not in effect (the panel font takes priority; a reset clears them too)",
+            "pageNone": "Not individually set (follows global)",
             "pageAreasTitle": "Page overrides",
-            "headingFallbackNote": "No exact heading mapping yet; routed by font weight",
+            "headingFallbackNote": "No dedicated heading font yet; currently follows body text",
+            "copyConfigUrlDone": "Config page URL copied",
+            "desktopConfig": "Desktop configurator",
+            "desktopConfigNote": "Edit font injection in the browser",
+            "configUrlPrefix": "Config page: ",
             "diagBtn": "Check region mapping",
             "diagRunning": "Checking…",
             "diagMeta": "Page {0} (tab: {1}) · Steam {2} · registry {3}",
@@ -471,7 +476,7 @@
             "noResult": "一致するフォントがありません（ファミリー名と別名の両方を検索しました）。",
             "loadMore": "さらに読み込む",
             "loadMoreRemaining": "さらに読み込む（残り {0} 件）",
-            "restoreDefault": "Steam の既定フォントに戻す",
+            "restoreDefault": "フォント注入をクリア",
             "err.noFamily": "システムにフォント {0} がありません",
             "err.noSelection": "フォントが選択されていません",
             "err.noSlots": "欧文・中日韓のフォントがいずれも選択されていません",
@@ -511,8 +516,6 @@
             "menuCancel": "B で戻ってキャンセル。変更は行われません",
             "descLatinStrip": "欧文字形のみ使用（漢字は自動的に除外）",
             "descCjkNone": "このフォントには中国語字形がありません",
-            "regionMode": "エリアモード",
-            "regionModeNote": "オンにすると、意味エリアとページごとに注入を設定します。オフ = 1.4.23 と完全同一",
             "regionTitle": "エリアフォント",
             "region.heading": "見出し",
             "region.body": "本文",
@@ -527,12 +530,16 @@
             "followBody": "本文に従う",
             "followRegion": "{0} に従う",
             "refreshConfigUrl": "設定ページURLを更新",
-            "refreshConfigUrlNote": "ポートとトークンが再生成され、注入済みフォントは一時的に既定へ戻った後、自動で復元されます",
             "copyConfigUrl": "設定ページのURLをコピー",
-            "pageCovered": "{0} 個のエリアを設定済み",
-            "pageNone": "上書きなし（すべてグローバルに従う）",
+            "pageCovered": "{0} か所を個別設定済み",
+            "regionSuppressed": "{0} か所のブラウザ側フォント設定が未反映です（パネルのフォントが優先。リセットで一緒に消去されます）",
+            "pageNone": "個別設定なし（グローバルに従う）",
             "pageAreasTitle": "ページ上書き",
-            "headingFallbackNote": "見出しエリアの精密なマッピングは未整備のため、ウェイトでルーティング中",
+            "headingFallbackNote": "見出しには専用フォントが未設定のため、現在は本文に従います",
+            "copyConfigUrlDone": "設定ページの URL をコピーしました",
+            "desktopConfig": "デスクトップ設定ツール",
+            "desktopConfigNote": "ブラウザでフォント注入を編集",
+            "configUrlPrefix": "設定ページ: ",
             "diagBtn": "エリアマッピングを確認",
             "diagRunning": "確認中…",
             "diagMeta": "対象ページ {0}（タブ：{1}）· Steam {2} · registry {3}",
@@ -602,7 +609,7 @@
             "noResult": "일치하는 글꼴이 없습니다 (이름과 별칭 모두 검색함).",
             "loadMore": "더 불러오기",
             "loadMoreRemaining": "더 불러오기 ({0}개 남음)",
-            "restoreDefault": "Steam 기본 글꼴로 복원",
+            "restoreDefault": "글꼴 주입 해제",
             "err.noFamily": "시스템에 글꼴 {0}이(가) 없습니다",
             "err.noSelection": "선택된 글꼴이 없습니다",
             "err.noSlots": "라틴 또는 CJK 글꼴이 선택되지 않았습니다",
@@ -642,8 +649,6 @@
             "menuCancel": "B로 돌아가 취소하며 변경 사항은 없습니다",
             "descLatinStrip": "라틴 글리프만 사용 (한자 자동 제거)",
             "descCjkNone": "이 글꼴에는 중국어 글리프가 없습니다",
-            "regionMode": "지역 모드",
-            "regionModeNote": "켜면 의미 지역과 페이지별로 주입을 설정합니다. 끄기 = 1.4.23과 완전히 동일",
             "regionTitle": "지역 글꼴",
             "region.heading": "제목",
             "region.body": "본문",
@@ -658,12 +663,16 @@
             "followBody": "본문 따름",
             "followRegion": "{0} 따름",
             "refreshConfigUrl": "설정 페이지 URL 새로 고침",
-            "refreshConfigUrlNote": "포트와 토큰이 재생성되며, 주입된 글꼴은 잠시 기본값으로 되돌아간 후 자동으로 복구됩니다",
             "copyConfigUrl": "설정 페이지 주소 복사",
-            "pageCovered": "{0}개 지역 설정됨",
-            "pageNone": "재정의 없음 (모두 전역 따름)",
+            "pageCovered": "{0}곳 개별 설정됨",
+            "regionSuppressed": "{0}곳의 브라우저 글꼴 설정이 적용되지 않았습니다 (패널 글꼴이 우선; 초기화 시 함께 지워집니다)",
+            "pageNone": "개별 설정 없음 (전역 따름)",
             "pageAreasTitle": "페이지 재정의",
-            "headingFallbackNote": "제목 지역의 정밀 매핑이 아직 없어 굵기 기준으로 라우팅 중",
+            "headingFallbackNote": "제목에는 전용 글꼴이 아직 없어 현재 본문을 따릅니다",
+            "copyConfigUrlDone": "설정 페이지 주소를 복사했습니다",
+            "desktopConfig": "데스크톱 설정 도구",
+            "desktopConfigNote": "브라우저에서 글꼴 주입 편집",
+            "configUrlPrefix": "설정 페이지: ",
             "diagBtn": "지역 매핑 확인",
             "diagRunning": "확인 중...",
             "diagMeta": "대상 페이지 {0} (탭: {1}) · Steam {2} · registry {3}",
@@ -1502,9 +1511,10 @@
 
         // 确认键入口：按语言注入开 → 弹两选项菜单（按语言预选，1.4.23 行为）；
         // 关 → 直接应用为西文槽（set_font），与 1.4.2 行为完全一致。
-        // 区域模式下全局选择入口照旧：set_font 写的 family 经后端迁移即 global.body，
-        // 等价于「全局 = body 的快捷方式」。区域槽位的选择/清除入口已移至桌面浏览器
-        // 编辑器（1.6.0-pre.3 面板拆壳），面板仅保留只读摘要。
+        // 全局选择入口照旧：set_font 写兼容槽（state.family），后端 prepare 现读合成
+        // global.body 底座（1.6.0-pre.4 方案 B），等价于「全局 = body 的快捷方式」。
+        // 区域槽位的选择/清除入口已移至桌面浏览器编辑器（1.6.0-pre.3 面板拆壳），
+        // 面板仅保留只读摘要。
         function choose(family, font) {
             if (busy) return;
             if (splitOn) {
@@ -1514,11 +1524,12 @@
             applyToSlot("latin", family);
         }
 
-        function reset() {
+        // 清空字体注入（pre.5 最终语义）：清空声明 + 零注入，系统 fontconfig 生效。
+        function resetDefault(rpcName) {
             if (busy) return;
             setBusy(true);
             stopSettle();
-            call("reset_font").then(function (value) {
+            call(rpcName).then(function (value) {
                 setBusy(false);
                 if (value && value.ok !== false) startSettle();
             });
@@ -1543,15 +1554,17 @@
         // 子开关默认值由后端口径统一（synth_weight_none 缺省=开）
         var splitOn = !!(state && state.cjk_split);
         var synthNone = !!(state && state.synth_weight_none);
-        // 区域模式状态块（Phase 2 契约）：global/pages 结构损坏时后端给 null，这里统一
+        // 区域状态块（Phase 2 契约）：global/pages 结构损坏时后端给 null，这里统一
         // 兜成空口径（所有槽位按「未设置」显示）；写入类 RPC 由后端拒绝并回传错误文案。
-        // 旧后端 payload 无 region 块时 regionState 为 null：开关与设置区整体不渲染。
+        // 常驻化（1.6.0-pre.4）后注入恒走区域路径，region.mode 恒 true（字段保留仅为
+        // schema 兼容，前端不再读），面板无区域模式开关；设置区随 regionState 常渲染。
+        // 旧后端 payload 无 region 块时 regionState 为 null：设置区整体不渲染（防御保留）。
         var regionState = (state && state.region && typeof state.region === "object") ? state.region : null;
-        var regionOn = !!(regionState && regionState.mode);
         // 桌面配置器：开关 + 配置页完整 URL（均来自后端 payload；此区硬编码中文
         // 不进 DICTS）。旧后端无这两个键时按关闭处理（开关照常渲染）。
-        var desktopOn = !!(state && state.desktop_config);
-        var configUrl = (desktopOn && state && typeof state.config_url === "string")
+        // pre.5 常驻化：桌面配置器恒开启（开关与 desktopOn 判定退役），config_url
+        // 只看 FontServer 是否在跑
+        var configUrl = (state && typeof state.config_url === "string")
             ? state.config_url : null;
         var gSlots = (regionState && regionState.global && typeof regionState.global === "object") ? regionState.global : null;
         var pPages = (regionState && regionState.pages && typeof regionState.pages === "object") ? regionState.pages : null;
@@ -1644,37 +1657,47 @@
             return n;
         }
 
-        // 区域模式开关：开 = 区域 CSS（4 页全覆盖）；关 = 兼容模式（与 1.4.23 完全一致）。
-        // 关闭时收起诊断输出，避免残留提示指向已隐藏的设置区。
-        function toggleRegionMode() {
-            if (busy) return;
-            setBusy(true);
-            stopSettle();
-            var turningOff = regionOn;
-            call("set_region_mode", { enabled: !regionOn }).then(function (value) {
-                setBusy(false);
-                if (value && value.ok !== false) {
-                    startSettle();
-                    if (turningOff) {
-                        setDiag(null);
-                    }
+        // 增补范围 F4：压制计数（前端现算，零后端）。口径与后端 F1 压制视图一字对齐：
+        // 对 script s ∈ {latin, cjk}，底座该脚本非空（split 关：两脚本底座 = family；
+        // split 开：latin = family、cjk = family_cjk，即 _compat_body_slot）→ 该脚本
+        // 的全部显式声明槽被压制。计数面 = 全局 heading/secondary/control/emphasis
+        // （body 即底座本身，不参与）+ 4 页覆盖 5 区域（含页面级 body 覆盖）；
+        // 槽计数按（区域 × 脚本）逐槽计，声明非空且底座该脚本非空才算。
+        // payload 的 region 块为展示视图（声明值原样保留），据
+        // family/family_cjk/cjk_split 自行推导，无需后端新增键。
+        function suppressedSlotCount() {
+            if (!state) return 0;
+            var baseLatin = (typeof state.family === "string" && state.family) ? state.family : null;
+            var baseCjk = splitOn
+                ? ((typeof state.family_cjk === "string" && state.family_cjk) ? state.family_cjk : null)
+                : baseLatin;
+            if (!baseLatin && !baseCjk) return 0;
+            var n = 0;
+            for (var gi = 0; gi < REGION_IDS.length; gi++) {
+                if (REGION_IDS[gi] === "body") continue; // body 即底座，不参与压制计数
+                var gslot = regionSlotOf(gSlots, REGION_IDS[gi]);
+                if (slotFont(gslot, "latin") && baseLatin) n += 1;
+                if (slotFont(gslot, "cjk") && baseCjk) n += 1;
+            }
+            for (var pi = 0; pi < REGION_PAGES.length; pi++) {
+                var scope = pPages ? pPages[REGION_PAGES[pi]] : null;
+                if (!scope || typeof scope !== "object" || Array.isArray(scope)) continue;
+                for (var ri = 0; ri < REGION_IDS.length; ri++) {
+                    var pslot = regionSlotOf(scope, REGION_IDS[ri]);
+                    if (slotFont(pslot, "latin") && baseLatin) n += 1;
+                    if (slotFont(pslot, "cjk") && baseCjk) n += 1;
                 }
-            });
+            }
+            return n;
         }
+
+        // 区域模式开关（set_region_mode RPC）已随常驻化删除：后端恒走区域路径，
+        // 无开/关两态，此入口不再存在（后端路由一并移除，调用只会失败）。
 
         // 桌面配置器开关：只控制后端 /config 路由组可见性（关 = 整组 404），
         // 不触发注入，不做注入确认轮询；回包经 call 内部 applyPayload 更新，
         // 开关状态与 config_url 随新 payload 一起到位。
-        function toggleDesktopConfig() {
-            if (busy) return;
-            setBusy(true);
-            stopSettle();
-            call("set_desktop_config", { enabled: !desktopOn }).then(function (value) {
-                setBusy(false);
-            });
-        }
-
-        // 刷新配置页 URL（desktop_config 开时显示的按钮）：固定端口被占 / token 失效时
+        // 刷新配置页 URL 按钮：固定端口被占 / token 失效时
         // 的自救入口。后端 refresh_desktop_config 依次：重试固定端口（占用则重掷随机）
         // → 重掷 token 并持久化 → 自动 reapply；旧 token 的字体 URL 会短暂 404（字体
         // 短暂回退），reapply 后自愈。回包走 call 内部 applyPayload，URL 行随新 payload
@@ -1713,7 +1736,9 @@
         }
 
         // 区域摘要行（1.6.0-pre.3 面板拆壳后为只读）：显示该区域西文/中日韩槽的当前
-        // 口径（未设置按继承目标显示）。区域槽位的选择/清除入口已移至桌面浏览器编辑器，
+        // 口径（未设置按继承目标显示）。正文行生效值即 region.global.body —— 常驻化
+        // （pre.4 方案 B）后该槽由后端每次从兼容槽现读合成，与上方面板 set_font 行一致。
+        // 区域槽位的选择/清除入口已移至桌面浏览器编辑器，
         // 面板不再渲染任何区域写路径控件（A/X/Y 与行尾小按钮一并移除）。
         function regionRow(regionId) {
             var slot = regionSlotOf(gSlots, regionId);
@@ -1892,13 +1917,14 @@
             });
         }
 
-        // 复制配置页地址（desktop_config 开时显示的按钮）：手柄无法划选 URL 文本，
+        // 复制配置页地址按钮：手柄无法划选 URL 文本，
         // 一键复制完成「面板 → 桌面浏览器」的交接。复用 copyViaTextarea 兜底与
-        // copyMsg 反馈链（同一行渲染）；成功/失败文案复用既有 copy 消息键
-        // （copied / copyFail + clipboardDenied），不新增反馈键。
+        // copyMsg 反馈链（同一行渲染）；pre.5：成功文案改用专用键 copyConfigUrlDone
+        // （原复用 copied 会显示「已复制 1 行（config_url）」这种日志措辞），
+        // 失败仍走 copyFail + clipboardDenied。
         function copyConfigUrl() {
             if (!configUrl) return;
-            var done = function () { setCopyMsg(t("copied", 1, "config_url")); };
+            var done = function () { setCopyMsg(t("copyConfigUrlDone")); };
             var fallback = function () {
                 if (copyViaTextarea(configUrl)) done();
                 else setCopyMsg(t("copyFail") + t("clipboardDenied"));
@@ -2706,26 +2732,35 @@
                 categoryRows(cat));
         });
 
-        // 收藏由字体行 X 负责、重新注入由字体行 A 负责；这里保留恢复默认
+        // 收藏由字体行 X 负责、重新注入由字体行 A 负责；这里保留清空动作。
+        // pre.5 最终语义（2026-11-24 用户裁定：去掉「恢复 Steam 默认」，单一动作）：
+        //   清空字体注入 —— 清空全部字体设置 + **零注入**：不覆盖系统字体设置，
+        //                   用户 fontconfig 的传递链原样生效（1.4.26 空配置语义）。
+        // 清空范围 = 增补范围 F2 + F4：兼容槽 + 全局 5 区域显式槽 + 4 页覆盖。
+        var hasAnyFont = !!current || !!(state && state.family_cjk);
         var actionSection = h(deckyFrontendLib.PanelSection, null,
             h(deckyFrontendLib.PanelSectionRow, null,
                 h(deckyFrontendLib.ButtonItem, {
                     layout: "below",
-                    // 西文或中日韩任一槽有字体即可恢复；只有两槽都空时才禁用
-                    disabled: busy || (!current && !(state && state.family_cjk)),
-                    onClick: reset,
+                    disabled: busy || !hasAnyFont,
+                    onClick: function () { resetDefault("reset_font"); },
                 }, t("restoreDefault"))
             )
         );
 
-        // 区域设置区（1.6.0-pre.3 面板拆壳后：只读摘要 + 诊断；region_mode 开时渲染）：
+        // 区域设置区（1.6.0-pre.3 面板拆壳后：只读摘要 + 诊断）：常驻化（pre.4）后
+        // 区域注入恒开，设置区随 regionState 常渲染（旧后端无 region 块时为 null 整块隐藏）。
         // 默认只放 标题 / 正文 两行只读摘要 + heading_fallback 提示（修订 1：禁止静默失效）+
         // 高级展开头；展开后是 页面覆盖只读摘要区 与「检查区域映射」诊断。区域槽位的选择/
-        // 清除与页面覆盖编辑已整体移至桌面浏览器编辑器（用户裁定 4）。关闭时整块隐藏。
-        var regionSection = (regionOn && regionState) ? h(deckyFrontendLib.PanelSection, { title: t("regionTitle") },
+        // 清除与页面覆盖编辑已整体移至桌面浏览器编辑器（用户裁定 4）。
+        // 增补范围 F4：压制提示行（N=0 不渲染）。放常显摘要区（标题/正文行之后、
+        // 「高级」展开头之前），不进展开——被压制的精修在面板里本就不可见，提示必须常显。
+        var supCount = suppressedSlotCount();
+        var regionSection = regionState ? h(deckyFrontendLib.PanelSection, { title: t("regionTitle") },
             regionRow("heading"),
             regionRow("body"),
             regionState.heading_fallback ? noteRow(t("headingFallbackNote"), "fp-region:hf") : null,
+            supCount > 0 ? noteRow(t("regionSuppressed", supCount), "fp-region:sup") : null,
             regionAdvHeader(),
             // 「高级」展开：次级/控件/强调 三行只读摘要 + 页面覆盖只读摘要 + 检查区域映射诊断。
             // 三行与标题/正文只读行同构：面板是状态面，5 区域全量状态构成完整状态卡；
@@ -2809,66 +2844,6 @@
                     onChange: toggleSynth,
                 })
             ),
-            // 区域模式主开关（功能 1，修订 3）：开 = 按语义区域与页面配置注入；
-            // 关 = 兼容模式，注入行为与 1.4.23 完全一致，区域设置区整块隐藏（零噪声）。
-            // 旧后端 payload 无 region 块时不渲染，避免死开关。
-            regionState ? h(deckyFrontendLib.PanelSectionRow, { key: "fp-region:mode" },
-                h(deckyFrontendLib.ToggleField, {
-                    label: t("regionMode"),
-                    description: t("regionModeNote"),
-                    checked: regionOn,
-                    disabled: busy,
-                    useToggleRail: true,
-                    onChange: toggleRegionMode,
-                })
-            ) : null,
-            // 桌面配置器开关（硬编码中文，不进 DICTS）：
-            // 开 = 后端 /config 路由组可见（桌面模式浏览器可访问，读与编辑 POST 路由
-            // 均开放）；关 = 整组 404。
-            h(deckyFrontendLib.PanelSectionRow, { key: "fp-desktop:row" },
-                h(deckyFrontendLib.ToggleField, {
-                    label: "桌面配置器",
-                    description: "开启后可在桌面模式浏览器中编辑分区配置，地址见下方",
-                    checked: desktopOn,
-                    disabled: busy,
-                    useToggleRail: true,
-                    onChange: toggleDesktopConfig,
-                })
-            ),
-            // 开启时的状态行：完整配置页 URL（含 token），从桌面浏览器复制打开即可验证。
-            // 长文案在窄面板折行，样式沿用 cefPortInfo 行 + cefNoPort 错误行的折行属性。
-            desktopOn && configUrl ? h(deckyFrontendLib.PanelSectionRow, { key: "fp-desktop:url" },
-                h("div", { style: { opacity: 0.55, fontSize: "10px", lineHeight: "1.5", whiteSpace: "normal", overflowWrap: "anywhere", wordBreak: "break-word" } },
-                    "配置页地址：" + configUrl)
-            ) : null,
-            // 「刷新配置页 URL」按钮（desktop_config 开时显示）：固定端口被占 / token 失效
-            // 时的自救入口。refresh_desktop_config 会重试固定端口、重掷 token 并持久化、
-            // 再自动 reapply——旧 token 的字体 URL 短暂失效（字体回退）后自愈，风险写进
-            // 按钮描述。成功后回包经 call 内部 applyPayload，上面的 URL 行随新 payload 刷新。
-            desktopOn ? h(deckyFrontendLib.PanelSectionRow, { key: "fp-desktop:refresh" },
-                h("div", { style: { width: "100%" } },
-                    h(deckyFrontendLib.ButtonItem, {
-                        layout: "below",
-                        disabled: busy,
-                        onClick: refreshConfigUrl,
-                    }, t("refreshConfigUrl")),
-                    h("div", { style: { opacity: 0.55, fontSize: "10px", lineHeight: "1.5", whiteSpace: "normal", overflowWrap: "anywhere", wordBreak: "break-word" } },
-                        t("refreshConfigUrlNote"))
-                )
-            ) : null,
-            // 「复制配置页地址」按钮（desktop_config 开且已有 URL 时显示；手柄无法划选
-            // 文本，一键复制完成「面板 → 浏览器」交接）：复制 config_url 到剪贴板，
-            // 成功/失败反馈复用既有 copy 消息链（copyMsg 行）。
-            desktopOn && configUrl ? h(deckyFrontendLib.PanelSectionRow, { key: "fp-desktop:copyurl" },
-                h("div", { style: { marginTop: "10px" } },
-                    h(deckyFrontendLib.ButtonItem, {
-                        layout: "below",
-                        disabled: busy,
-                        onClick: copyConfigUrl,
-                    }, t("copyConfigUrl"))
-                )
-            ) : null,
-            // 分槽注入主开关：开启后西文 / 中日韩两槽位各自选字体，确认键按语言归属落槽
             h(deckyFrontendLib.PanelSectionRow, { key: "fp-split:row" },
                 h(deckyFrontendLib.ToggleField, {
                     label: t("splitMode"),
@@ -2879,6 +2854,45 @@
                     onChange: toggleSplit,
                 })
             ),
+            // 桌面配置器（pre.5 常驻化，用户裁定）：纯文本标题行（无开关控件），
+            // 样式对齐其它选项标题（14px/字重 500 = ToggleField label 同款观感）。
+            h(deckyFrontendLib.PanelSectionRow, { key: "fp-desktop:row" },
+                h("div", { style: { width: "100%" } },
+                    h("div", { style: { fontSize: "16px", fontWeight: 500, color: "rgb(255, 255, 255)", lineHeight: "20px" } },
+                        t("desktopConfig")),
+                    h("div", { style: { fontSize: "12px", fontWeight: 400, color: "rgba(235, 235, 245, 0.62)", lineHeight: "16px", whiteSpace: "normal", marginTop: "4px" } },
+                        t("desktopConfigNote"))
+                )
+            ),
+            // 开启时的状态行：完整配置页 URL（含 token），从桌面浏览器复制打开即可验证。
+            // 长文案在窄面板折行，样式沿用 cefPortInfo 行 + cefNoPort 错误行的折行属性。
+            configUrl ? h(deckyFrontendLib.PanelSectionRow, { key: "fp-desktop:url" },
+                h("div", { style: { opacity: 0.55, fontSize: "10px", lineHeight: "1.5", whiteSpace: "normal", overflowWrap: "anywhere", wordBreak: "break-word" } },
+                    t("configUrlPrefix") + configUrl)
+            ) : null,
+            configUrl ? h(deckyFrontendLib.PanelSectionRow, { key: "fp-desktop:copyurl" },
+                h("div", { style: { marginTop: "10px" } },
+                    h(deckyFrontendLib.ButtonItem, {
+                        layout: "below",
+                        disabled: busy,
+                        onClick: copyConfigUrl,
+                    }, t("copyConfigUrl"))
+                )
+            ) : null,
+            // 「刷新配置页 URL」按钮：固定端口被占 / token 失效
+            // 时的自救入口。refresh_desktop_config 会重试固定端口、重掷 token 并持久化、
+            // 再自动 reapply——旧 token 的字体 URL 短暂失效（字体回退）后自愈，风险写进
+            // 按钮描述。成功后回包经 call 内部 applyPayload，上面的 URL 行随新 payload 刷新。
+            h(deckyFrontendLib.PanelSectionRow, { key: "fp-desktop:refresh" },
+                h("div", { style: { width: "100%" } },
+                    h(deckyFrontendLib.ButtonItem, {
+                        layout: "below",
+                        disabled: busy,
+                        onClick: refreshConfigUrl,
+                    }, t("refreshConfigUrl"))
+                )
+            ),
+            // 分槽注入主开关：开启后西文 / 中日韩两槽位各自选字体，确认键按语言归属落槽
             h(deckyFrontendLib.PanelSectionRow, { key: "fp-history:clear" },
                 h("div", { style: { marginTop: "10px" } },
                     h(deckyFrontendLib.ButtonItem, { layout: "below", onClick: clearHistory }, t("clearHistory")))
@@ -2904,8 +2918,8 @@
         );
 
         // 确认键菜单：标题 + 选项列表 + 取消提示。1.6.0-pre.3 面板拆壳后只保留 1.4.23
-        // 既有的 应用西文 / 应用中文 两项（区域模式下等价于写入 global.body，正文快捷
-        // 方式共存）；区域槽位写入入口已移至桌面浏览器编辑器。
+        // 既有的 应用西文 / 应用中文 两项（写兼容槽，经 body 底座合成等价于
+        // global.body，正文快捷方式共存）；区域槽位写入入口已移至桌面浏览器编辑器。
         // 覆盖提示：不含 CJK 字形的字体「应用中文」标注「该字体不含中文字形」（不禁用）；
         // 自带 CJK 的字体「应用西文」标注「仅取其西文字形（自动剔除汉字）」。
         // B 键 / 点空白处关闭且不写任何配置。
