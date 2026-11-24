@@ -142,31 +142,14 @@ PREVIEW_CACHE_DEFAULT_MB = 8
 # （保护集绝对保留，见 _prune_font_cache 的 max_bytes）。
 REGION_CACHE_MAX_MB = 96
 
-PREFERRED_CJK = [
-    "Noto Sans CJK SC",
-    "Noto Sans SC",
-    "Source Han Sans SC",
-    "Source Han Sans CN",
-    "Noto Sans CJK TC",
-    "Noto Sans CJK JP",
-    "WenQuanYi Micro Hei",
-    "WenQuanYi Zen Hei",
-    "Droid Sans Fallback",
-]
-
 EMOJI_FALLBACK = ["Twemoji", "Noto Color Emoji"]
 
 # 注入模式：只保留抽取嵌入（local() 按名引用已弃用）
 MODE_EXTRACT = "extract"
-# 内部 family 名：注入时用它承载 @font-face，重新注入时旧的会被整体替换。
-# 分槽注入用双族：西文槽挂 INTERNAL_FAMILY，CJK 槽挂 INTERNAL_FAMILY_CJK。
-# 兜底内部族：西文槽剔字且 CJK 槽空时，西文字体的完整版 face 以这个族名
-# 回填栈的 CJK 位置（@font-face 真绑定，不依赖按名系统字体解析）；
-# 文件与西文槽共用同一份，不新增缓存命名。
-# 常量集中定义，注入 CSS 与 payload 均从模块级常量取值，避免字面量漂移。
-INTERNAL_FAMILY = "DeckyFontPicker"
-INTERNAL_FAMILY_CJK = "DeckyFontPicker-CJK"
-INTERNAL_FAMILY_FULL = "DeckyFontPicker-Full"
+# 兼容注入路径的内部族名（DeckyFontPicker / -CJK / -Full）已随 1.6.1 合并批删除；
+# pre.4 常驻化后区域路径用 DFP-<区域>-<脚本> 内部族（见 _region_internal_family），
+# 不再有兼容族常量。
+
 STEAM_UI_FONT = "Motiva Sans"  # Steam 自带 UI 字体（PUA 图标字形在其中）。改名时改这一处，
                                # 并同步前端 dist/index.js CSS 里的两处 Motiva Sans（该文件有互指注释）。
 
@@ -242,7 +225,6 @@ TOAST_WS_BACKOFF = (2.0, 5.0, 15.0, 30.0)  # websocket 断线重连退避，用�
 _LIVE = None  # 当前 Plugin 实例，供 Decky 以类为 self 回调时回落
 # UI 模式事件驱动的有界注入窗口：前端订阅 Steam 的 UI 模式变化（大屏 4 / 桌面 7），
 # 变化那一刻三个页面的文档都会销毁重建，只在这个时刻补注入；窗口之外后台完全静默。
-UI_MODE_BIG_PICTURE = 4
 UI_MODE_DESKTOP = 7
 WINDOW_DELAY = 2.0  # 模式切换后先等页面回调建完
 WINDOW_BACKOFF = (0.5, 1.0, 2.0, 4.0, 8.0)  # 单次窗口内的重试退避，用尽后按 8 s 继续
@@ -724,51 +706,6 @@ def _pick_faces(entry, prefer_zh=True) -> "tuple[FaceDict | None, FaceDict | Non
     if bold is not None and regular is not None and bold["file"] == regular["file"] and bold["index"] == regular["index"]:
         bold = None  # 同一个 face 不需要重复注册
     return regular, medium, bold
-
-
-def _pick_auto_cjk(families, family):
-    """现行为的自动 CJK 回退：PREFERRED_CJK 里第一个已安装且非自身的族，
-    兜底再挑任意一个 zh 族。返回 0 或 1 个族名的列表。"""
-    for name in PREFERRED_CJK:
-        if name in families and name != family:
-            return [name]
-    for name, entry in families.items():
-        if entry["zh"] and name != family:
-            return [name]
-    return []
-
-
-def _build_chain(families, family, has_zh):
-    """1.4.2 行为的回退链：所选字体不含中文时自动补一个已安装的 CJK 族，
-    再固定接 emoji 与通用回退。返回值不含内部族名。"""
-    chain = _pick_auto_cjk(families, family) if not has_zh else []
-    chain.extend(EMOJI_FALLBACK)
-    chain.extend(["system-ui", "sans-serif"])
-    return chain
-
-
-def _fallback_families(families, family, has_zh, split_on=False, cjk_family=None):
-    """主开关开时在现行为之上做分槽调整；关时逐字节等价于 1.4.2 的 _build_chain。
-
-    - 分槽开 + CJK 槽已选：中日韩字形由 DeckyFontPicker-CJK 内部族承担，不再自动补；
-    - 分槽开 + CJK 槽未选（跟随系统）：西文槽已剔字、不再覆盖 CJK，
-      无条件自动补一个 PREFERRED_CJK（剔字后 has_zh 的前提已不成立）；
-    - 分槽开（两种情况都）：追加 "Motiva Sans" —— Steam 自带字体（clientui.uifont），
-      PUA 图标字形打包在它里面，剔字掩码清掉 PUA 后图标由这里兜底；
-      Steam 改名时这里要跟着调整。
-    - 分槽开 + CJK 槽空 + 西文槽剔字时，兼容路径会把这里的自动补族
-      替换为 INTERNAL_FAMILY_FULL 完整版 @font-face 回填（该路径已随 1.6.1 合并批删除）。
-    """
-    if not split_on:
-        return _build_chain(families, family, has_zh)
-    if cjk_family:
-        chain = []
-    else:
-        chain = _pick_auto_cjk(families, family)
-    chain.append(STEAM_UI_FONT)
-    chain.extend(EMOJI_FALLBACK)
-    chain.extend(["system-ui", "sans-serif"])
-    return chain
 
 
 # --------------------------------------------------------------------------- #
@@ -2489,7 +2426,7 @@ def _scan_uid(prefix):
 
 
 # --------------------------------------------------------------------------- #
-# 前置条件：抽取嵌入在需要 fontTools 时才强制校验
+# fontTools / brotli 探测（快照供 payload 提示行）
 # --------------------------------------------------------------------------- #
 
 _FT_CACHE = {"at": 0.0, "ok": False, "version": None, "brotli_ok": False}
@@ -2530,49 +2467,6 @@ def _fonttools_refresh(force=False):
         brotli_ok = False
     _FT_CACHE.update({"at": now, "ok": ok, "version": version, "brotli_ok": brotli_ok})
     return ok, version
-
-
-def _fonttools_status():
-    """只读模块级快照：这里不起进程、不落盘，面板读取一律走这条。"""
-    return _FT_CACHE["ok"], _FT_CACHE["version"]
-
-
-def _require_fonttools_if_needed(faces, subset_needed=False):
-    """抽取嵌入时，只有选中集合字体（.ttc/.otc）才强制要求 fontTools。
-
-    subset_needed：分槽注入的西文槽剔字要读 cmap 并跑 fontTools subset，
-    与是否集合字体无关，主开关开启时一律要求。
-    这个检查在 _prepare 里、拆卸旧样式之前执行，所以失败时旧 CSS 不会被拆掉。
-    .ttf/.otf/.woff2 这类单文件在不开剔字时不需要 fontTools，瘦版也能用。
-    """
-    need = [f for f in faces if f is not None and f.get("collection")]
-    reason = "collection"
-    if subset_needed and not need:
-        need = [f for f in faces if f is not None]
-        reason = "subset"
-    if not need:
-        return
-    ok, _version = _fonttools_status()
-    if ok:
-        return
-    name = os.path.basename(need[0]["file"])
-    if reason == "subset":
-        raise _KeyedError(
-            "err.fonttoolsSubset", [name],
-            message=(
-                f"分槽注入的西文剔字需要 fontTools，当前 Python（{_system_python()}）里没有。\n"
-                f"- 本次选的 {name} 需要剔除自带的 CJK/PUA 字形后再注入\n"
-                "- 换带 fontTools 的完整版，或关闭「按语言注入」后重试\n"
-            ),
-        )
-    raise _KeyedError(
-        "err.fonttoolsMissing", [name],
-        message=(
-            f"抽取嵌入需要 fontTools，当前 Python（{_system_python()}）里没有。\n"
-            f"- 本次选的 {name} 是 .ttc/.otc 集合，必须先抽出单个 face\n"
-            "- 换带 fontTools 的完整版，或改选 .ttf/.otf 单文件字体后重试\n"
-        ),
-    )
 
 
 # --------------------------------------------------------------------------- #
@@ -3361,7 +3255,7 @@ def region_cache_keep(profiles_resolved_count, base=CACHE_KEEP_FILES):
 TITLE_WEIGHT_TIERS = (700, 900)
 
 # 区域模式回退链尾（§6.2「链尾 = 既有 fallback 词表」）：Motiva Sans 保留 Steam 自带
-# 的 PUA 图标字形，emoji 与通用回退与 _fallback_families 的分槽口径一致。
+# 的 PUA 图标字形，emoji 与通用回退与区域链尾口径一致。
 REGION_FALLBACK_CHAIN = (STEAM_UI_FONT,) + tuple(EMOJI_FALLBACK) + ("system-ui", "sans-serif")
 
 # 区域内部族命名（@font-face 真绑定，不依赖按名系统字体解析）：DFP-<区域>-<脚本>；
@@ -4404,19 +4298,6 @@ class Plugin:
         family = plugin._family or state_now.get("family")
         return await plugin._apply(family)
 
-    async def _teardown_all(self):
-        """统一拆卸序列：取消动态注入任务、停注入窗口、移除全部样式并清内存态。
-        返回移除的样式条数。不停字体服务（重开开关选字时 register 会按需自起）。"""
-        plugin = _bind(self)
-        await plugin._cancel_dyn()
-        await plugin._stop_window()
-        removed = await plugin._remove_all()
-        plugin._css = None
-        plugin._css_pages = {}
-        plugin._family = None
-        plugin._detail = {}
-        return removed
-
     async def _clear_all_font_config(self, reason):
         """「清空字体注入」的清空实现（不改注入，只清 state + 落盘）。
 
@@ -4509,7 +4390,7 @@ class Plugin:
         清空范围（声明层，同 _clear_all_font_config）：兼容槽 + 全局 5 区域显式
         槽 + 4 页覆盖——pre.5 声明清理扩展，1.4.26 只有兼容槽。
 
-        注入生命周期（照抄 1.4.26：_teardown_all + 清记账 + 停服务）：
+        注入生命周期（_teardown_region_all + 清记账 + 字体服务常驻）：
         ① 拆卸：停弹窗监听 / 取消动态注入任务 / 停注入窗口 / _remove_all 移除
            全部已注入样式（main + qam + menu + toasts），清内存态（_css /
            _css_pages / _family / _detail）；
@@ -4908,10 +4789,10 @@ class Plugin:
         return False
 
     async def _teardown_region_all(self):
-        """1.4.26 _teardown_all 的 pre.5 等价物：常驻化后区域路径的统一拆卸。
+        """1.4.26 时期统一拆卸序列的 pre.5 等价物：常驻化后区域路径的统一拆卸。
 
-        差异（vs 1.4.26 _teardown_all）：多停弹窗监听（1.4.26 时代 toast 注入
-        是 1.4.19+ 加的，其 _teardown_all 实际也含 _stop_toast_watcher——见
+        差异（vs 1.4.26 统一拆卸序列）：多停弹窗监听（1.4.26 时代 toast 注入
+        是 1.4.19+ 加的，其统一拆卸序列实际也含 _stop_toast_watcher——见
         _unload 的同款序列）；多清 _css_pages（pre.5 四页 CSS 记账）。其余逐字
         对齐：_cancel_dyn → _stop_window → _remove_all → 清内存态。返回移除
         的样式条数。不停字体服务（调用方决定——reset 停，_unload 也停）。"""
@@ -5151,7 +5032,7 @@ class Plugin:
 
     @staticmethod
     def _window_targets(mode):
-        """大屏模式（UI_MODE_BIG_PICTURE = 4，含模式未知）三个目标都要；桌面（7）只要主窗口。"""
+        """大屏模式（mode = 4，含模式未知）三个目标都要；桌面（7）只要主窗口。"""
         if mode == UI_MODE_DESKTOP:
             return ["main"]
         return [key for key, _label, _candidates in TARGETS]
