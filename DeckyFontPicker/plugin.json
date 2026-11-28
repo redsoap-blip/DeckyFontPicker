@@ -1,13 +1,13 @@
 {
   "name": "Font Picker",
   "author": "Honchane",
-  "version": "1.4.31",
+  "version": "1.4.32",
   "flags": [],
   "publish": {
     "tags": [
       "style",
       "font"
     ],
-    "description": "读取系统已安装字体，用 Decky 自身注入应用到主界面 / MainMenu / QuickAccess。单包支持中 / 英 / 日 / 韩 界面；西文与中日韩可分别选字体（自动剔除汉字、可关假加粗）。"
+    "description": "读取系统已安装字体，用 Decky 自身注入应用到 Steam 大屏 / MainMenu / 快捷菜单与通知弹窗。单包跟随中/英/日/韩界面；西文与中日韩可分槽选字体（自动剔字、可关假加粗、预览真粗体）。支持即时搜索、收藏与历史、注入状态显示、四语言预览样张，缓存上限可调。"
   }
 }

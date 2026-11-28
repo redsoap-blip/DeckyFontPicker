@@ -8,7 +8,7 @@
 
 A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that applies any font already installed on your Steam Deck to the Steam Big Screen UI — Home, MainMenu, the Quick Access Menu, and notification toasts such as friend-online popups. It never writes to `~/homebrew/themes` and does not need CSS Loader: styles go in through Decky's own `inject_css_into_tab` and are removed again when you restore the default.
 
-**Current version: 1.4.27.** One package, four UI languages — the panel follows the Steam UI language. `fontTools` 4.68.0 is bundled, so there is nothing else to install.
+**Current version: 1.4.31.** One package, four UI languages — the panel follows the Steam UI language. `fontTools` 4.68.0 is bundled, so there is nothing else to install.
 
 ## Install
 
@@ -55,12 +55,12 @@ DeckyFontPicker/vendor/LICENSE-fontTools
 - Three injection targets: Home, `MainMenu_uid*` and `QuickAccess_uid*`. Home is matched by candidate titles (`Steam 大屏幕模式` / `Steam Big Picture Mode` / `Steam` / `SP`) inside the CEF tab list; the two dynamic targets first try the known uid and otherwise take the highest current uid from the CEF tab titles.
 - `notificationtoasts_*` popups are separate windows Steam creates on demand. They are driven by browser-level CEF websocket events (created / title changed / destroyed): inject on appearance, remove on teardown — event-driven, zero polling.
 - All injection goes through Decky's own `inject_css_into_tab`, with exactly one style per tab; when Steam rebuilds a page, the style comes back in the next injection window.
-- Status card: the current font on top (`Latin:` / `CJK:` rows when split is on, with "Follow system" for an unset CJK slot), then one row per target showing `Injected` / `Not injected`, with a refresh icon on the right. The whole card is one focusable item — A / click re-injects the current font. The summary on the right reads `Manual injection · time`, `Auto injection · time` or `Injection failed`; before any injection it reads `Not injected yet`. If the backend also has an auto-injection record (and the summary is not already the auto one), a second grey `Auto injection · time` line appears.
+- Status card: the current font on top (`Latin:` / `CJK:` rows when split is on, with "Follow system" for an unset CJK slot), then one row per target showing `Injected` / `Not injected`, with a refresh icon on the right. The whole card is one focusable item — A / click re-injects the current font. The summary on the right reads `Manual injection · time`, `Auto injection · time` or `Injection failed`; before any injection it reads `Not injected yet`. If the backend also has an auto-injection record (and the summary is not already the auto one), a second grey `Auto injection · time` line appears. The yellow "Injecting…" stays lit from the click until the injection truly finishes, then flips to "Manual injection · time" on its own — no need to re-enter the panel.
 - If the injection at startup failed and a later automatic pass succeeded, the summary turns green "auto injection" instead of leaving a stale error.
 
 ### Split by language
 
-- With `Split by language` on, A first opens an "Apply to Latin / Apply to Chinese" menu, pre-selected by the font's language: zh / ja / ko preselect Chinese, everything else preselects Latin. B cancels without writing anything.
+- With `Split by language` on, A first opens Steam's native context menu ("Apply to Latin / Apply to Chinese"), pre-selected by the font's language: zh / ja / ko preselect Chinese, everything else preselects Latin. B cancels without writing anything.
 - Each slot is extracted and embedded separately. The Latin slot can have CJK and private-use glyphs stripped (the mask covers CJK unified ideographs, kana, Hangul, full-width forms, PUA and more), so CJK text always uses the CJK slot; Western punctuation (curly quotes, ellipsis, middle dot) is always rendered by the Latin slot.
 - When the CJK slot is empty and the Latin slot really was stripped, the full version of the Latin font is registered under the internal family `DeckyFontPicker-Full` to fill the CJK position of the stack.
 - Turning split off clears both slots (including the injection bookkeeping) and tears the current injection down; turning it back on leaves both slots empty, so you pick again.
@@ -68,7 +68,8 @@ DeckyFontPicker/vendor/LICENSE-fontTools
 
 ### Advanced
 
-- `Font preview samples`: a three-notch slider — 0 off, 1 Compact (a single-line sample per row), 2 Detailed (regular and bold samples); low-memory devices should use Off or Compact. Samples are served as tiny subsets keeping only the glyphs the sample text uses (a few KB), never the whole face.
+- `Font preview samples`: a three-notch slider — 0 off, 1 Compact (a single-line sample per row), 2 Detailed (regular and bold samples); low-memory devices should use Off or Compact. Samples are served as tiny subsets keeping only the glyphs the sample text uses (a few KB), never the whole face. The bold sample in Detailed mode uses the font's real Bold face (fonts without one show the regular weight), matching what Steam actually renders after injection.
+- `Face cache limit`: byte cap for the extracted-face cache on disk, default 256MB, adjustable 64–1024MB; evicted by most-recent use, and faces required by the current injection are always kept.
 - `Preview cache limit`: disk cache limit for font preview subsets (MB), default 8MB (roughly 700+ previews); adjustable 1–30MB, larger means fewer re-subsets, smaller saves disk.
 - `Expand preview on focus`: when on, focusing a font row expands a large Latin / Chinese / Japanese / Korean sample inside the row. The old three-level control (including the inline layout) has been folded into this single switch; existing settings migrate automatically.
 - `Disable synthetic bold`: on by default; adds `font-synthesis-weight: none` to the injected rule so fonts without a bold face are no longer emboldened synthetically. Independent of split and always visible.
@@ -107,7 +108,7 @@ DeckyFontPicker/vendor/LICENSE-fontTools
 
 ## How it works
 
-Fonts take a single "extract and embed" path: a single-file font that is not stripped is referenced from its system path, while `.ttc` / `.otc` files are opened with `fontTools` (`TTCollection`) to extract the exact face in use, cached under `~/homebrew/data/DeckyFontPicker/fonts/`, where the directory is capped at the 9 most recently used files (in-use files count towards the cap and are always kept). Files are served by an on-demand HTTP server bound to `127.0.0.1` only, on a random port behind a random token, so the injected `@font-face` always points at the real face and never depends on fontconfig resolving a family name.
+Fonts take a single "extract and embed" path: a single-file font that is not stripped is referenced from its system path, while `.ttc` / `.otc` files are opened with `fontTools` (`TTCollection`) to extract the exact face in use, cached under `~/homebrew/data/DeckyFontPicker/fonts/`, where the directory is cleaned against a byte budget (default 256MB, adjustable on the panel; in-use files count as protected and are always kept). Files are served by an on-demand HTTP server bound to `127.0.0.1` only, on a random port behind a random token, so the injected `@font-face` always points at the real face and never depends on fontconfig resolving a family name.
 
 The write path is deliberately conservative: one serial lock per tab, old styles owned by the plugin removed before the single new one is written, and bookkeeping handled by Decky itself; `state.json` lives in `~/homebrew/settings/DeckyFontPicker/` and logs in `~/homebrew/logs/DeckyFontPicker/`.
 
