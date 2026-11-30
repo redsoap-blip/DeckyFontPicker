@@ -8,15 +8,41 @@
 
 A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that applies any font already installed on your Steam Deck to the Steam Big Screen UI — Home, MainMenu, the Quick Access Menu, and notification toasts such as friend-online popups. It never writes to `~/homebrew/themes` and does not need CSS Loader: styles go in through Decky's own `inject_css_into_tab` and are removed again when you restore the default.
 
-**Current version: 1.4.31.** One package, four UI languages — the panel follows the Steam UI language. `fontTools` 4.68.0 is bundled, so there is nothing else to install.
+**Current version: 1.4.33.** Two packages are available: `DeckyFontPicker-1.4.33.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-1.4.33-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
 
 ## Install
 
-1. Download `DeckyFontPicker-<version>.zip` from the [latest release](../../releases).
-2. Either install it from Decky Settings → Developer → Install Plugin from ZIP, or extract the archive into `~/homebrew/plugins/`.
-3. Reload Decky (or restart `plugin_loader.service`) and open the Quick Access Menu.
+1. Download either package from the [latest release](../../releases):
 
-The ZIP contains exactly:
+   | Package | Best for | Dependency |
+   | --- | --- | --- |
+   | `DeckyFontPicker-1.4.33.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
+   | `DeckyFontPicker-1.4.33-lite.zip` | Small archive (~107 KB), self-managed deps | system Python with `fontTools` importable |
+
+   Lite users install the dependency first (pick one):
+
+   ```bash
+   python3 -m pip install --user fontTools       # SteamOS / generic, no sudo
+   sudo pacman -S python-fonttools               # CachyOS / Arch
+   sudo dnf install python3-fonttools           # Fedora / Bazzite / Nobara
+   sudo zypper install python-FontTools         # openSUSE
+   sudo apt install python3-fonttools           # Debian / Ubuntu
+   ```
+
+   Verify with `/usr/bin/python3 -c "import fontTools; print(fontTools.__version__)"`. Missing dependency shows "缺少 python-fonttools 依赖，请安装后重试（font name）" in the panel (localized in all four UI languages).
+
+2. Either install it from Decky Settings → Developer → Install Plugin from ZIP, or extract the archive into `~/homebrew/plugins/` (the final folder must contain `plugin.json`; keep the folder named `DeckyFontPicker`).
+
+3. **Restart Decky Loader** (fontTools is probed once at startup):
+
+   ```bash
+   systemctl --user restart plugin_loader.service   # standard SteamOS (user service)
+   sudo systemctl restart plugin_loader.service     # CachyOS and other system-service setups
+   ```
+
+   Or simply restart Steam. Both packages share the `Font Picker` plugin name and data directory; the later install replaces the earlier one.
+
+Full ZIP contents:
 
 ```
 DeckyFontPicker/plugin.json
@@ -24,8 +50,20 @@ DeckyFontPicker/main.py
 DeckyFontPicker/face_extract.py
 DeckyFontPicker/dist/index.js
 DeckyFontPicker/package.json
+DeckyFontPicker/fp/*.py
 DeckyFontPicker/vendor/fontTools/...
 DeckyFontPicker/vendor/LICENSE-fontTools
+```
+
+Lite ZIP contents (no `vendor/`):
+
+```
+DeckyFontPicker/plugin.json
+DeckyFontPicker/package.json
+DeckyFontPicker/main.py
+DeckyFontPicker/face_extract.py
+DeckyFontPicker/dist/index.js
+DeckyFontPicker/fp/*.py
 ```
 
 | Requirement | Notes |
@@ -33,7 +71,7 @@ DeckyFontPicker/vendor/LICENSE-fontTools
 | Decky Loader | 3.x; `decky-frontend-lib` 3.25 is used at runtime |
 | Python | System Python 3, used to run `face_extract.py` |
 | CEF Remote Debugging | This is a requirement of **Decky Loader itself** (Steam Settings → Developer → "CEF Remote Debugging"). If Decky loads, it is already on — there is nothing extra to configure for the plugin. Tab discovery, liveness checks and toast listening reuse that port |
-| `fontTools` | 4.68.0, vendored under `vendor/`; nothing to install system-wide |
+| `fontTools` | Full build: 4.68.0 vendored under `vendor/`; lite build: system Python must be able to import it (single-file fonts need no dependency) |
 
 ## Features
 
@@ -139,4 +177,4 @@ LICENSE              MIT
 
 MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Honchane.
 
-The package bundles [fontTools](https://github.com/fonttools/fonttools) 4.68.0, also MIT licensed — see `vendor/LICENSE-fontTools`.
+The full bundle ships [fontTools](https://github.com/fonttools/fonttools) 4.68.0, also MIT licensed — see `vendor/LICENSE-fontTools`; the lite build contains no vendor directory.

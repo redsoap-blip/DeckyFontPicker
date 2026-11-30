@@ -8,17 +8,43 @@
 
 一个 [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) 插件：把 Steam Deck 上已经装好的任意字体应用到 Steam 大屏界面——主页、MainMenu、快捷访问菜单，以及好友上线这类通知弹窗。它不写 `~/homebrew/themes`，也不依赖 CSS Loader，样式由 Decky 自己的 `inject_css_into_tab` 注入，恢复默认时再拆掉。
 
-**当前版本：1.4.31。** 单包四语言，面板跟随 Steam 界面语言；`fontTools` 4.68.0 已随包内置，不需要另装依赖。
+**当前版本：1.4.33。** 提供两个安装包：`DeckyFontPicker-1.4.33.zip`（完整版，内置 `fontTools` 4.68.0）与 `DeckyFontPicker-1.4.33-lite.zip`（轻量版，不含 `fontTools`，需系统安装）。两版功能一致、四语言面板跟随 Steam 界面语言；单文件字体零依赖，集合字体抽取与「按语言注入」剔字才需要 `fontTools`。
 
 ## 安装
 
-1. 到 [latest release](../../releases) 下载 `DeckyFontPicker-<版本>.zip`。
+1. 到 [latest release](../../releases) 下载其中一个包：
+
+   | 包 | 适合 | 依赖 |
+   | --- | --- | --- |
+   | `DeckyFontPicker-1.4.33.zip` | 开箱即用，不想管依赖 | 内置 `fontTools` 4.68.0 |
+   | `DeckyFontPicker-1.4.33-lite.zip` | 包体小（约 107 KB），愿意自装依赖 | 系统 Python 能 `import fontTools` |
+
+   轻量版用户先装依赖（选一种）：
+
+   ```bash
+   python3 -m pip install --user fontTools       # SteamOS / 通用，无需 sudo
+   sudo pacman -S python-fonttools               # CachyOS / Arch
+   sudo dnf install python3-fonttools           # Fedora / Bazzite / Nobara
+   sudo zypper install python-FontTools         # openSUSE
+   sudo apt install python3-fonttools           # Debian / Ubuntu
+   ```
+
+   验证：`/usr/bin/python3 -c "import fontTools; print(fontTools.__version__)"`，能打印版本号即成功。缺依赖时面板提示「缺少 python-fonttools 依赖，请安装后重试（字体名）」。
+
 2. 任选一种装法：
    - Decky 设置 → 开发者 → 从 ZIP 安装插件；
-   - 或把压缩包解压到 `~/homebrew/plugins/`。
-3. 重载 Decky（或重启 `plugin_loader.service`），打开快捷访问菜单。
+   - 或把压缩包解压到 `~/homebrew/plugins/`（最终目录需含 `plugin.json`，目录名保持 `DeckyFontPicker`）。
 
-ZIP 里就是这些内容：
+3. **重启 Decky Loader**（插件只在启动时探测一次 `fontTools`，装完依赖必须重启）：
+
+   ```bash
+   systemctl --user restart plugin_loader.service   # SteamOS 标准安装（用户服务）
+   sudo systemctl restart plugin_loader.service     # CachyOS 等装成系统服务的环境
+   ```
+
+   或直接重启 Steam。两版共用 `Font Picker` 插件名与数据目录，后装的覆盖先装的，无需卸载。
+
+完整版 ZIP 内容：
 
 ```
 DeckyFontPicker/plugin.json
@@ -26,8 +52,20 @@ DeckyFontPicker/main.py
 DeckyFontPicker/face_extract.py
 DeckyFontPicker/dist/index.js
 DeckyFontPicker/package.json
+DeckyFontPicker/fp/*.py
 DeckyFontPicker/vendor/fontTools/...
 DeckyFontPicker/vendor/LICENSE-fontTools
+```
+
+轻量版 ZIP 内容（无 `vendor/`）：
+
+```
+DeckyFontPicker/plugin.json
+DeckyFontPicker/package.json
+DeckyFontPicker/main.py
+DeckyFontPicker/face_extract.py
+DeckyFontPicker/dist/index.js
+DeckyFontPicker/fp/*.py
 ```
 
 | 环境要求 | 说明 |
@@ -35,7 +73,7 @@ DeckyFontPicker/vendor/LICENSE-fontTools
 | Decky Loader | 3.x，运行时使用 `decky-frontend-lib` 3.25 |
 | Python | 系统 Python 3，`face_extract.py` 由它执行 |
 | CEF 远程调试 | 这是 **Decky Loader 自身**的前置条件（Steam 设置 → 开发者 → 「CEF 远程调试」）。能正常加载 Decky，就说明它已经开着，插件不需要你额外做任何设置 —— tab 发现、验活、弹窗监听直接复用这个调试口 |
-| `fontTools` | 4.68.0，内置在 `vendor/` 下，不需要系统安装 |
+| `fontTools` | 完整版 4.68.0 内置于 `vendor/`；轻量版需系统 Python 可导入（单文件字体不依赖它） |
 
 ## 功能
 
@@ -141,4 +179,4 @@ LICENSE              MIT
 
 MIT —— 见 [LICENSE](LICENSE)。Copyright (c) 2026 Honchane.
 
-包内附带 [fontTools](https://github.com/fonttools/fonttools) 4.68.0，同为 MIT 许可 —— 见 `vendor/LICENSE-fontTools`。
+完整版包内附带 [fontTools](https://github.com/fonttools/fonttools) 4.68.0，同为 MIT 许可 —— 见 `vendor/LICENSE-fontTools`；轻量版不含 vendor。
