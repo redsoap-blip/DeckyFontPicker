@@ -12,6 +12,8 @@ from urllib.request import Request, urlopen
 
 from .config import (CEF_CACHE_TTL, CEF_PORTS, CEF_TAB_RE, CEF_TIMEOUT, DECKY_HOST, DECKY_PORT,
                      _CEF_CACHE, _CEF_LOCK, _OWNED, _TAB_LOCKS, _TAB_LOCKS_GUARD, _TOKEN_CACHE)
+from .editor import CONFIG_API_BODY_LIMIT, serve_config
+from .state import read_state, write_state
 from .util import log
 
 
@@ -21,8 +23,132 @@ from .util import log
 # --------------------------------------------------------------------------- #
 
 
+# 固定默认端口（1.4.33 D1：桌面编辑器 URL 跨重启稳定可收藏）。1.6.0-pre.3 同款先例：
+# 本机 `ss -tlnp | grep 21890` 实测空闲。被占回落随机端口（记 port_source）。
+DESKTOP_CONFIG_DEFAULT_PORT = 21890
+
+
+# state 持久键（D2）：token 跨重启复用 → /config?token=… URL 稳定可收藏。
+DESKTOP_CONFIG_TOKEN_KEY = "desktop_config_token"
+
+
+def _font_handler(owner):
+    """构造字体服务 Handler（cef.py 1.4.33）。
+
+    /f/ 字体路径行为与 1.4.32 逐字节一致（CORS、404、Cache-Control、分块回写全不动）；
+    新增只有两件：/config 整组先分流进 editor.serve_config（不带 CORS 的同源页），
+    以及配套的 do_POST（/config 组读体转发，其余路径维持 BaseHTTPRequestHandler
+    缺省 501 Unsupported method，字体路径的 POST 语义与探针前完全一致）。"""
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def _cors(self):
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "*")
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self._cors()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_HEAD(self):
+            self._serve(True)
+
+        def do_GET(self):
+            self._serve(False)
+
+        def do_POST(self):
+            # /config 整组交给编辑器路由（写路由组经线程桥转发既有 RPC；组内未知
+            # POST 路径一律 405）。其余路径维持基线行为（缺省 501 Unsupported
+            # method），字体路径的 POST 语义与本文件旧版完全一致。
+            path = self.path.split("?")[0]
+            if path == "/config" or path.startswith("/config/"):
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = 0
+                if length > CONFIG_API_BODY_LIMIT:
+                    # body 大小上限（pre.3/pre.4 同款 64KB）：超限 413 且不再读体、
+                    # 直接断开（免得超大 body 挂住线程）。
+                    self.send_response(413)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                    self.end_headers()
+                    return
+                body = self.rfile.read(length) if length > 0 else b""
+                serve_config(owner, self, self.path, False, body)
+                return
+            self.send_error(501, "Unsupported method ('POST')")
+
+        def _serve(self, head_only):
+            path = self.path.split("?")[0]
+            # 桌面编辑器 /config 整组路由，先于字体路径分流（token 校验在
+            # serve_config 内做；响应不带 CORS——同源页）
+            if path == "/config" or path.startswith("/config/"):
+                serve_config(owner, self, self.path, head_only)
+                return
+            prefix = f"/f/{owner.token}/"
+            if not path.startswith(prefix):
+                self.send_response(404)
+                self._cors()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            item = owner._assets.get(path[len(prefix):])
+            if item is None:
+                self.send_response(404)
+                self._cors()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            file_path, mime = item
+            try:
+                size = os.path.getsize(file_path)
+            except OSError:
+                self.send_response(404)
+                self._cors()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+            self.end_headers()
+            if head_only:
+                return
+            try:
+                with open(file_path, "rb") as fp:
+                    while True:
+                        chunk = fp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    return Handler
+
+
 class FontServer:
-    """只绑 127.0.0.1，随机端口 + 随机 token 前缀，仅提供已注册的字体文件。"""
+    """仅提供已注册的字体文件 + 桌面编辑器 /config 路由组。
+
+    端口（D1 常驻）：启动先试固定默认端口 DESKTOP_CONFIG_DEFAULT_PORT，被占回落
+    随机（记 port_source）；payload 的 config_url / 编辑器页如实显示实际端口。
+    token（D2 持久化）：实例已有 → 复用；state 已存合法字符串 → 复用（URL 跨重启
+    稳定可收藏）；否则生成并原子落盘。state 损坏/读失败 → 重掷，绝不崩启动；
+    落盘失败也只降级为「本进程内有效」。
+    绑定：仅 127.0.0.1（本机访问），不提供局域网绑定。
+    /config 路由组（D4）整组分流进 fp.editor（鉴权/路由/HTML 全在那边）。"""
 
     def __init__(self):
         self._httpd = None
@@ -30,6 +156,9 @@ class FontServer:
         self.port = None
         self.token = None
         self._assets = {}
+        self.port_source = None  # "fixed" / "random"：本次监听用的是固定端口还是回落
+        self._plugin = None  # 插件实例引用（Plugin._main 注入），/config API 反查用
+        self._bridge = None  # (coro) -> concurrent.futures.Future，插件循环侧注入
 
     @property
     def running(self):
@@ -38,82 +167,50 @@ class FontServer:
     def start(self):
         if self._httpd is not None:
             return
-        owner = self
+        self.token = self._resolve_token()
+        self._spawn()
+        log(f"字体服务已启动 {DECKY_HOST}:{self.port}")
 
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def log_message(self, *args):
-                pass
-
-            def _cors(self):
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "*")
-
-            def do_OPTIONS(self):
-                self.send_response(204)
-                self._cors()
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-
-            def do_HEAD(self):
-                self._serve(True)
-
-            def do_GET(self):
-                self._serve(False)
-
-            def _serve(self, head_only):
-                prefix = f"/f/{owner.token}/"
-                path = self.path.split("?")[0]
-                if not path.startswith(prefix):
-                    self.send_response(404)
-                    self._cors()
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                item = owner._assets.get(path[len(prefix):])
-                if item is None:
-                    self.send_response(404)
-                    self._cors()
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                file_path, mime = item
-                try:
-                    size = os.path.getsize(file_path)
-                except OSError:
-                    self.send_response(404)
-                    self._cors()
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                self.send_response(200)
-                self._cors()
-                self.send_header("Content-Type", mime)
-                self.send_header("Content-Length", str(size))
-                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
-                self.end_headers()
-                if head_only:
-                    return
-                try:
-                    with open(file_path, "rb") as fp:
-                        while True:
-                            chunk = fp.read(256 * 1024)
-                            if not chunk:
-                                break
-                            self.wfile.write(chunk)
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-
-        httpd = ThreadingHTTPServer((DECKY_HOST, 0), Handler)
+    def _spawn(self):
+        """起 socket + 服务线程：仅绑本机，先试固定端口，被占回落随机。"""
+        handler = _font_handler(self)
+        try:
+            httpd = ThreadingHTTPServer((DECKY_HOST, DESKTOP_CONFIG_DEFAULT_PORT), handler)
+            self.port_source = "fixed"
+        except OSError:
+            httpd = ThreadingHTTPServer((DECKY_HOST, 0), handler)
+            self.port_source = "random"
+            log(f"固定端口 {DESKTOP_CONFIG_DEFAULT_PORT} 被占用，字体服务回落随机端口")
         httpd.daemon_threads = True
         self._httpd = httpd
         self.port = httpd.server_address[1]
-        self.token = secrets.token_urlsafe(12)
         self._thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         self._thread.start()
-        log(f"字体服务已启动 127.0.0.1:{self.port}")
+
+    def _resolve_token(self):
+        """启动期 token 解析（D2 持久化）：实例已有 → 复用（stop 会清实例 token，
+        正常重启路径实例为空）；state 已存合法字符串 → 复用（URL 跨重启稳定）；
+        否则生成并经既有 write_state 原子落盘。state 损坏/读失败 → 重掷，绝不因
+        token 读失败崩启动；落盘失败也只降级为「本进程内有效」。"""
+        if self.token:
+            return self.token
+        stored = None
+        try:
+            candidate = read_state().get(DESKTOP_CONFIG_TOKEN_KEY)
+            if isinstance(candidate, str) and candidate:
+                stored = candidate
+        except Exception:
+            stored = None  # state 损坏 → 重掷
+        if stored:
+            return stored
+        token = secrets.token_urlsafe(12)
+        try:
+            state = read_state()
+            state[DESKTOP_CONFIG_TOKEN_KEY] = token
+            write_state(state)
+        except Exception:
+            pass  # 落盘失败不崩启动：token 仍生效，仅跨重启不持久
+        return token
 
     def register(self, file_path, mime):
         if self._httpd is None:

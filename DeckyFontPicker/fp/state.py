@@ -136,8 +136,8 @@ def _preview_level_of(state):
 
 
 def _expand_level_of(state):
-    """C 方案聚焦展开开关（0 关闭 / 1 展开四语言样张，旧 2 档并入 1）。"""
-    return _norm_expand(state.get("expand_level"), 0)
+    """C 方案聚焦展开（旧 2 档并入 1）；已取消 UI 开关，缺省恒为开启。"""
+    return _norm_expand(state.get("expand_level"), 1)
 
 
 def _clean_favorites(state):

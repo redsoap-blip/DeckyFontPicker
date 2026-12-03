@@ -8,7 +8,7 @@
 
 A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that applies any font already installed on your Steam Deck to the Steam Big Screen UI — Home, MainMenu, the Quick Access Menu, and notification toasts such as friend-online popups. It never writes to `~/homebrew/themes` and does not need CSS Loader: styles go in through Decky's own `inject_css_into_tab` and are removed again when you restore the default.
 
-**Current version: 1.4.33.** Two packages are available: `DeckyFontPicker-1.4.33.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-1.4.33-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
+**Current version: 1.7.0.** Two packages are available: `DeckyFontPicker-1.7.0.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-1.7.0-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
 
 ## Install
 
@@ -16,8 +16,8 @@ A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that 
 
    | Package | Best for | Dependency |
    | --- | --- | --- |
-   | `DeckyFontPicker-1.4.33.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
-   | `DeckyFontPicker-1.4.33-lite.zip` | Small archive (~107 KB), self-managed deps | system Python with `fontTools` importable |
+   | `DeckyFontPicker-1.7.0.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
+   | `DeckyFontPicker-1.7.0-lite.zip` | Small archive (~107 KB), self-managed deps | system Python with `fontTools` importable |
 
    Lite users install the dependency first (pick one):
 

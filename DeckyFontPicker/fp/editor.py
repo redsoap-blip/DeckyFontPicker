@@ -1,0 +1,2407 @@
+"""桌面编辑器 /config 路由组（1.4.33 新模块，施工单 D4/D5/D6 + §2.5 MWG 增补）。
+
+职责（cef.Handler 分流进来）：
+- 鉴权：与字体 URL 同一 token（hmac.compare_digest）；缺/错 → 页面路径 403 HTML
+  引导页（不泄 token），api 路径 403 JSON（编辑器红字提示原文）。
+- GET 页面 / 只读 /config/api/state；写路由 9 条 POST 逐字转发既有 RPC：
+  禁兜底直调（桥未就绪/超时 30s → 503，未被调度的协程显式 coro.close()）、
+  未知 POST 路径与 GET 打写路由 405、body 非 JSON 对象/缺必填键 400、
+  值校验 100% 依赖 RPC 既有归一化（路由层只查「JSON 对象 + 必填键在场」）。
+- /config 组响应不带 CORS 头（同源页）；/f/ 字体路由 CORS 照旧不动。
+- 页面（D6 全功能镜像 + §2.5 MWG）：text-scale meta + 全 rem/em、light/dark
+  双层调色板（prefers-color-scheme fallback + @supports 内 light-dark()）、
+  closedby="any" + showModal + click-outside fallback、原生 range/checkbox +
+  accent-color（aria-valuetext 随值更新）、单行溢出 ellipsis 全名留 DOM、
+  无值 <progress>、全页一条 polite live region + 一条 role="alert"。
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import concurrent.futures
+from urllib.parse import parse_qs, urlsplit
+
+from .config import DECKY_HOST
+from .fonts import _family_map, list_families
+from .util import log
+
+
+
+# --------------------------------------------------------------------------- #
+# 路由表与常量
+# --------------------------------------------------------------------------- #
+
+
+# body 大小上限：64KB（pre.3/pre.4 同款）。超限 413 且不再读体，直接断开。
+CONFIG_API_BODY_LIMIT = 64 * 1024
+
+
+# 写路由表（D4）：POST 路径 → 既有 RPC 名。preview_font 转发 get_preview_font
+# （其内部走 asyncio.to_thread 且登记资产，同样必须过桥，D5）。
+_CONFIG_POST_ROUTES = {
+    "/config/api/set_font": "set_font",
+    "/config/api/set_cjk_font": "set_cjk_font",
+    "/config/api/set_split_options": "set_split_options",
+    "/config/api/set_face_cache_mb": "set_face_cache_mb",
+    "/config/api/toggle_favorite": "toggle_favorite",
+    "/config/api/clear_history": "clear_history",
+    "/config/api/reset_font": "reset_font",
+    "/config/api/reapply": "reapply",
+    "/config/api/preview_font": "preview_font",
+}
+
+
+# 必填键矩阵（只查「有没有」，不查「值对不对」）：= RPC 签名里无默认值的参数。
+# set_split_options / set_face_cache_mb 的参数全带默认（None = 不变/回退旧值），
+# 照 pre.4 口径不设必填；值归一化全在 RPC 层。
+_CONFIG_REQUIRED = {
+    "set_font": ("family",),
+    "set_cjk_font": ("family",),
+    "set_split_options": (),
+    "set_face_cache_mb": (),
+    "toggle_favorite": ("family",),
+    "clear_history": (),
+    "reset_font": (),
+    "reapply": (),
+    "preview_font": ("family",),
+}
+
+
+# --------------------------------------------------------------------------- #
+# URL 工具
+# --------------------------------------------------------------------------- #
+
+
+def config_url(server):
+    """本机（loopback）编辑器 URL：与字体 URL 同 token。服务未起 / token 未定 → None。"""
+    if not server.running or not server.token:
+        return None
+    return f"http://{DECKY_HOST}:{server.port}/config?token={server.token}"
+
+
+# --------------------------------------------------------------------------- #
+# /config 整组路由（cef.Handler 分流进来）
+# --------------------------------------------------------------------------- #
+
+
+def serve_config(server, handler, raw, head_only, post_body=None):
+    """/config 整组路由（pre.2/pre.3 骨架同构）：token 校验 → POST 走写路由组，
+    GET 按「页面 / 只读 state / 打写路由 405 / 未知 404」分发。响应统一 no-store
+    （token 在 URL 里，绝不缓存），不带 CORS 头（同源页）。"""
+    def respond(code, body=b"", ctype="application/json; charset=utf-8"):
+        handler.send_response(code)
+        handler.send_header("Content-Type", ctype)
+        handler.send_header("Content-Length", str(len(body)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        if body and not head_only:
+            try:
+                handler.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    query = parse_qs(urlsplit(raw).query)
+    token = (query.get("token") or [None])[0]
+    # 鉴权：与字体 URL 同一令牌（同源派生）；错/缺一律 403。403 语义：页面路径给
+    # 极简 HTML 引导页（收藏 URL 失效 → 回面板重新复制，不泄 token），api 路径回
+    # JSON（编辑器红字提示原文）。二者泄露面与 pre.2 的 {"error":"token mismatch"}
+    # 等同，无新增泄露。
+    if not isinstance(token, str) or server.token is None or \
+            not hmac.compare_digest(token, server.token):
+        if raw.split("?")[0].startswith("/config/api/"):
+            respond(403, '{"ok": false, "error": "token mismatch: URL 已失效,请从插件面板重新复制"}'.encode("utf-8"))
+        else:
+            respond(403, _EDITOR_403_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        return
+    if post_body is not None:
+        # 写路由组（D4）：9 条 POST 端点经线程桥转发既有 RPC；组内未知 POST 路径
+        # 一律 405（pre.2 口径，无任何新增编辑面）。
+        _serve_config_post(server, handler, raw, post_body, respond)
+        return
+    path = raw.split("?")[0]
+    if path in ("/config", "/config/"):
+        respond(200, _EDITOR_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        return
+    if path == "/config/api/state":
+        # 只读构建器内部已有多层收敛，这里再包一层兜底——任何漏网异常按 503 回，
+        # 不让线程在半写响应上崩掉（pre.4 P3-b 同款）。
+        try:
+            data = _config_state(server)
+        except Exception:
+            respond(503, b'{"ok": false, "error": "config state unavailable"}')
+            return
+        respond(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+        return
+    if path in _CONFIG_POST_ROUTES:
+        # GET 打写路由 → 405（写端点只收 POST）
+        respond(405, b'{"ok": false, "error": "method not allowed"}')
+        return
+    respond(404, b'{"ok": false, "error": "not found"}')
+
+
+def _serve_config_post(server, handler, raw, post_body, respond):
+    """写路由组（D4）：9 条 POST 端点逐字转发既有 RPC（经 server._bridge 调度回
+    插件事件循环）。红线：
+    - 写请求禁止兜底直调——循环未就绪 / 桥返回 None → 503
+      {"ok":false,"error":"plugin loop not ready"}，绝不绕桥写 state；
+    - bridge future 超时 30s，超时按 503 回，不悬挂；
+    - 未被调度的协程显式 coro.close()，避免 "never awaited" 告警；
+    - body 解析失败 / 必填键缺 → 400；值校验 100% 依赖 RPC 内既有归一化，路由层
+      不新开校验（未知 family 等由 RPC 拒绝，照常 200 回 ok:false payload，与面板
+      call() 同构）；
+    - 成功 200 JSON：RPC 结果 + 最新状态矩阵（一次 POST 即拿到新状态，「即时生效」
+      数据源）。"""
+    path = raw.split("?")[0]
+    rpc_name = _CONFIG_POST_ROUTES.get(path)
+    if rpc_name is None:
+        respond(405, b'{"ok": false, "error": "method not allowed"}')
+        return
+    try:
+        doc = json.loads(post_body.decode("utf-8")) if post_body else None
+    except (UnicodeDecodeError, ValueError):
+        respond(400, b'{"ok": false, "error": "invalid JSON body"}')
+        return
+    if not isinstance(doc, dict):
+        respond(400, b'{"ok": false, "error": "body must be a JSON object"}')
+        return
+    missing = [k for k in _CONFIG_REQUIRED[rpc_name] if k not in doc]
+    if missing:
+        respond(400, json.dumps(
+            {"ok": False, "error": f"缺少必填参数: {', '.join(missing)}"},
+            ensure_ascii=False).encode("utf-8"))
+        return
+    plugin = server._plugin
+    bridge = server._bridge
+    if plugin is None or bridge is None:
+        respond(503, b'{"ok": false, "error": "plugin loop not ready"}')
+        return
+    coro = _build_rpc_coro(plugin, rpc_name, doc)
+    try:
+        future = bridge(coro)  # 只构造协程对象，调度全在插件循环线程
+    except Exception:
+        future = None
+    if future is None:
+        coro.close()  # 未被调度的协程显式关闭，避免 "never awaited" 告警
+        respond(503, b'{"ok": false, "error": "plugin loop not ready"}')
+        return
+    try:
+        result = future.result(timeout=30)
+    except concurrent.futures.TimeoutError:
+        future.cancel()
+        respond(503, b'{"ok": false, "error": "plugin loop not ready"}')
+        return
+    except Exception as exc:
+        # RPC 设计上全部收敛成 ok:False dict 不抛；到这里属于插件侧意外，
+        # 按 503 回原文，绝不悬挂
+        respond(503, json.dumps(
+            {"ok": False, "error": f"plugin rpc failed: {exc}"},
+            ensure_ascii=False).encode("utf-8"))
+        return
+    if not isinstance(result, dict):
+        respond(503, b'{"ok": false, "error": "plugin loop not ready"}')
+        return
+    try:
+        extras = _config_state(server)
+    except Exception:
+        extras = {}
+    data = {**extras, **result}  # RPC 结果键后置覆盖（ok/error 等以结果为准）
+    respond(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+
+def _build_rpc_coro(plugin, rpc_name, doc):
+    """按路由名构造既有 RPC 协程对象（只构造、不调度；doc 值 100% 透传——
+    值校验全靠 RPC 归一化，路由层不新开校验）。"""
+    if rpc_name == "set_font":
+        return plugin.set_font(doc.get("family"))
+    if rpc_name == "set_cjk_font":
+        return plugin.set_cjk_font(doc.get("family"))
+    if rpc_name == "set_split_options":
+        return plugin.set_split_options(
+            cjk_split=doc.get("cjk_split"), synth_weight_none=doc.get("synth_weight_none"),
+            preview=doc.get("preview"), preview_cache_mb=doc.get("preview_cache_mb"))
+    if rpc_name == "set_face_cache_mb":
+        return plugin.set_face_cache_mb(doc.get("value"))
+    if rpc_name == "toggle_favorite":
+        return plugin.toggle_favorite(doc.get("family"))
+    if rpc_name == "clear_history":
+        return plugin.clear_history()
+    if rpc_name == "reset_font":
+        return plugin.reset_font()
+    if rpc_name == "reapply":
+        return plugin.reapply()
+    return plugin.get_preview_font(doc.get("family"))  # preview_font
+
+
+def _payload_bridge_coro(plugin):
+    """把纯读的 _payload 包成协程对象交给线程桥（构造在此，执行在插件循环线程）。"""
+    async def _coro():
+        return plugin._payload()
+    return _coro()
+
+
+def _config_state(server):
+    """/config/api/state（只读，D5）：字体状态 payload（经桥在插件事件循环上执行
+    _payload；循环未就绪时兜底直调——_payload 本体是纯读实现，pre.4 口径，直调安全）
+    + 字体族清单（get_fonts 同款数据，编辑器列表/搜索/收藏用）+ 模式与 URL。
+    _family_map 自带双检锁，线程安全，可在 FontServer 线程直调。"""
+    plugin = server._plugin
+    payload = None
+    bridge = server._bridge
+    if plugin is not None and bridge is not None:
+        try:
+            # 构造协程对象不触碰事件循环；调度与执行全部发生在插件循环线程
+            future = bridge(_payload_bridge_coro(plugin))
+            if future is not None:
+                payload = future.result(timeout=30)
+        except Exception:
+            payload = None
+    if payload is None and plugin is not None:
+        try:
+            payload = plugin._payload()
+        except Exception:
+            payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return {
+        "ok": True,
+        "desktop_config": True,
+        **payload,
+        "families": list_families(_family_map()),
+        "server": {"running": server.running, "port": server.port,
+                   "port_source": server.port_source},
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 页面常量（zh-CN；§2.5 MWG 全条落地）
+# --------------------------------------------------------------------------- #
+
+
+_EDITOR_403_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>DeckyFontPicker 桌面编辑器 · 地址已失效</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: sans-serif; line-height: 1.5; margin: 2rem auto; max-width: 36rem;
+         padding: 0 1rem; }
+  .box { border: 1px solid #b7dfc2; background: #e6f4ea; color: #1e7d34;
+         border-radius: 0.5rem; padding: 1rem 1.25rem; }
+  @media (prefers-color-scheme: dark) {
+    .box { border-color: #2e4a34; background: #1d2b20; color: #4caf6d; }
+  }
+  @supports (color: light-dark(#000, #fff)) {
+    .box { border-color: light-dark(#b7dfc2, #2e4a34);
+           background: light-dark(#e6f4ea, #1d2b20);
+           color: light-dark(#1e7d34, #4caf6d); }
+  }
+  h1 { font-size: 1.125rem; margin: 0 0 0.5rem; }
+  p { margin: 0.25rem 0; font-size: 0.9375rem; }
+</style>
+</head>
+<body>
+<div class="box" role="alert">
+  <h1>地址已失效</h1>
+  <p>这份 /config 链接里的令牌与当前插件不一致（可能已重掷过令牌或重装过插件）。</p>
+  <p>请回到 Steam 的 Decky 插件面板，在「桌面编辑器」一行重新复制地址后打开。</p>
+</div>
+</body>
+</html>
+"""
+
+
+_EDITOR_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- §2.5.1 respect-os-text-scale：显式 opt-in，配合全 rem/em 排版 -->
+<meta name="text-scale" content="scale">
+<title>DeckyFontPicker 桌面编辑器</title>
+<style>
+  /* ══════════ 设计语言：字体样张工坊（冷雾蓝） ══════════
+     冷雾蓝纸面 + 墨蓝主体 + 冷蓝强调；标题用衬线、数据用等宽、正文用无衬线。
+     宽屏按 三栏（导航/字体库/调节台）铺开，窄屏自动叠成单列。
+     全站字号 rem/clamp（无 px），尊重系统文字缩放。 */
+
+  :root {
+    color-scheme: light dark;
+
+    --font-ui: "Avenir Next", "Segoe UI", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-display: "Iowan Old Style", "Palatino Linotype", "Noto Serif CJK SC", "Songti SC", Georgia, serif;
+    --font-mono: "SFMono-Regular", "JetBrains Mono", "Cascadia Mono", "Noto Sans Mono CJK SC", ui-monospace, monospace;
+
+    --paper: #f3f5f8;
+    --paper-2: #e9eef5;
+    --surface: #ffffff;
+    --ink: #121820;
+    --ink-2: #3c4a59;
+    --muted: #5a6c7f;
+    --line: #dce4ec;
+    --line-strong: #bcc8d6;
+    --control-line: #778899;
+    --accent: #1f5bb8;
+    --accent-soft: #e4edf9;
+    --on-accent: #ffffff;
+    --ok: #1c7a55;
+    --ok-soft: #e1f2ea;
+    --err: #c13b32;
+    --err-soft: #fbe9e7;
+    --flag-bg: #e8eef7;
+    --flag-ink: #2c4a6b;
+    --grid: rgba(18, 24, 32, 0.045);
+    --shadow: 0 1px 0 rgba(18, 24, 32, 0.04), 0 18px 40px -30px rgba(18, 24, 32, 0.45);
+
+    /* 样张卡跟随主题：亮色纸面深字 / 暗色墨底浅字 */
+    --spec-bg: #edf2f8;
+    --spec-ink: #121820;
+    --spec-muted: #5a6c7f;
+    --spec-line: #dce4ec;
+
+    --radius: 0.5rem;
+    --gap: 1rem;
+  }
+
+  /* 旧内核 fallback：先给字面值，prefers-color-scheme 覆盖 */
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #0d1319;
+      --paper-2: #111a22;
+      --surface: #151d26;
+      --ink: #e9eff6;
+      --ink-2: #b5c2d0;
+      --muted: #8496a8;
+      --line: #25303c;
+      --line-strong: #394757;
+      --control-line: #5b6b7b;
+      --accent: #6ba8ff;
+      --accent-soft: #14263c;
+      --on-accent: #06121f;
+      --ok: #63c79a;
+      --ok-soft: #122a21;
+      --err: #ff8c7e;
+      --err-soft: #2e1a18;
+      --flag-bg: #1b2a3b;
+      --flag-ink: #9cc4ff;
+      --grid: rgba(233, 239, 246, 0.05);
+      --shadow: 0 1px 0 rgba(0, 0, 0, 0.4), 0 22px 48px -32px rgba(0, 0, 0, 0.9);
+      --spec-bg: #0a1118;
+      --spec-ink: #e8f1fa;
+      --spec-muted: #93a5b7;
+      --spec-line: #25303c;
+    }
+  }
+
+  @supports (color: light-dark(#000, #fff)) {
+    :root {
+      --paper: light-dark(#f3f5f8, #0d1319);
+      --paper-2: light-dark(#e9eef5, #111a22);
+      --surface: light-dark(#ffffff, #151d26);
+      --ink: light-dark(#121820, #e9eff6);
+      --ink-2: light-dark(#3c4a59, #b5c2d0);
+      --muted: light-dark(#5a6c7f, #8496a8);
+      --line: light-dark(#dce4ec, #25303c);
+      --line-strong: light-dark(#bcc8d6, #394757);
+      --control-line: light-dark(#778899, #5b6b7b);
+      --accent: light-dark(#1f5bb8, #6ba8ff);
+      --accent-soft: light-dark(#e4edf9, #14263c);
+      --on-accent: light-dark(#ffffff, #06121f);
+      --ok: light-dark(#1c7a55, #63c79a);
+      --ok-soft: light-dark(#e1f2ea, #122a21);
+      --err: light-dark(#c13b32, #ff8c7e);
+      --err-soft: light-dark(#fbe9e7, #2e1a18);
+      --flag-bg: light-dark(#e8eef7, #1b2a3b);
+      --flag-ink: light-dark(#2c4a6b, #9cc4ff);
+      --grid: light-dark(rgba(18, 24, 32, 0.045), rgba(233, 239, 246, 0.05));
+      --shadow: light-dark(0 1px 0 rgba(18, 24, 32, 0.04), 0 22px 48px -32px rgba(0, 0, 0, 0.9));
+      --spec-bg: light-dark(#edf2f8, #0a1118);
+      --spec-ink: light-dark(#121820, #e8f1fa);
+      --spec-muted: light-dark(#5a6c7f, #93a5b7);
+      --spec-line: light-dark(#dce4ec, #25303c);
+    }
+  }
+
+  /* 主题三态：data-theme 覆盖系统偏好；auto 时移除属性、回到系统。
+     字面值覆盖用于不支持 light-dark() 的旧内核，light-dark() 内核随 color-scheme 生效。 */
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="light"] {
+    --paper: #f3f5f8;
+    --paper-2: #e9eef5;
+    --surface: #ffffff;
+    --ink: #121820;
+    --ink-2: #3c4a59;
+    --muted: #5a6c7f;
+    --line: #dce4ec;
+    --line-strong: #bcc8d6;
+    --control-line: #778899;
+    --accent: #1f5bb8;
+    --accent-soft: #e4edf9;
+    --on-accent: #ffffff;
+    --ok: #1c7a55;
+    --ok-soft: #e1f2ea;
+    --err: #c13b32;
+    --err-soft: #fbe9e7;
+    --flag-bg: #e8eef7;
+    --flag-ink: #2c4a6b;
+    --grid: rgba(18, 24, 32, 0.045);
+    --shadow: 0 1px 0 rgba(18, 24, 32, 0.04), 0 18px 40px -30px rgba(18, 24, 32, 0.45);
+    --spec-bg: #edf2f8;
+    --spec-ink: #121820;
+    --spec-muted: #5a6c7f;
+    --spec-line: #dce4ec;
+  }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  :root[data-theme="dark"] {
+    --paper: #0d1319;
+    --paper-2: #111a22;
+    --surface: #151d26;
+    --ink: #e9eff6;
+    --ink-2: #b5c2d0;
+    --muted: #8496a8;
+    --line: #25303c;
+    --line-strong: #394757;
+    --control-line: #5b6b7b;
+    --accent: #6ba8ff;
+    --accent-soft: #14263c;
+    --on-accent: #06121f;
+    --ok: #63c79a;
+    --ok-soft: #122a21;
+    --err: #ff8c7e;
+    --err-soft: #2e1a18;
+    --flag-bg: #1b2a3b;
+    --flag-ink: #9cc4ff;
+    --grid: rgba(233, 239, 246, 0.05);
+    --shadow: 0 1px 0 rgba(0, 0, 0, 0.4), 0 22px 48px -32px rgba(0, 0, 0, 0.9);
+    --spec-bg: #0a1118;
+    --spec-ink: #e8f1fa;
+    --spec-muted: #93a5b7;
+    --spec-line: #25303c;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    block-size: 100dvh;
+    overflow: hidden;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    font-family: var(--font-ui);
+    line-height: 1.5;
+    background: var(--paper);
+    color: var(--ink);
+    -webkit-text-size-adjust: 100%;
+  }
+
+  /* 纸面纹理 + 右上朱砂晕染；仅装饰，不承载信息 */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(60rem 30rem at 100% 0%, var(--accent-soft), transparent 70%),
+      repeating-linear-gradient(90deg, transparent 0 5.9375rem, var(--grid) 5.9375rem 6rem);
+  }
+
+  /* ────────── 顶栏 ────────── */
+  .masthead {
+    position: relative;
+    z-index: 20;
+    display: grid;
+    grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
+    grid-template-areas:
+      "brand status actions"
+      "env env env";
+    gap: 0.375rem 1.25rem;
+    align-items: center;
+    padding: 0.625rem clamp(1rem, 3vw, 2.5rem);
+    border-block-end: 1px solid var(--line);
+    background: var(--paper);
+  }
+  @supports (backdrop-filter: blur(1px)) {
+    .masthead {
+      background: color-mix(in srgb, var(--paper) 86%, transparent);
+      backdrop-filter: blur(14px) saturate(140%);
+    }
+  }
+
+  .brand { grid-area: brand; display: flex; align-items: center; gap: 0.875rem; min-inline-size: 0; }
+  .brand__mark {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    inline-size: 3rem;
+    block-size: 3rem;
+    border-radius: 0.125rem;
+    background: var(--ink);
+    color: var(--paper);
+    font-family: var(--font-display);
+    font-size: 1.5rem;
+    line-height: 1;
+    letter-spacing: -0.03em;
+  }
+  .brand__text { min-inline-size: 0; }
+  .eyebrow {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  h1 {
+    margin: 0.125rem 0 0;
+    font-family: var(--font-display);
+    font-size: clamp(1.5rem, 1.1rem + 1.2vw, 2.25rem);
+    line-height: 1.05;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+  }
+
+  /* 顶栏中段：状态带（当前字体的应用状态） */
+  .masthead__status {
+    grid-area: status;
+    display: grid;
+    gap: 0.1875rem;
+    align-content: center;
+    min-inline-size: 0;
+  }
+  .strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.75rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    min-inline-size: 0;
+  }
+  .strip__item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-inline-size: 0;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    line-height: 1.5;
+    letter-spacing: 0.02em;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .strip__item + .strip__item {
+    padding-inline-start: 0.75rem;
+    border-inline-start: 1px solid var(--line);
+  }
+  .strip__dot {
+    flex: 0 0 auto;
+    inline-size: 0.4375rem;
+    block-size: 0.4375rem;
+    border-radius: 50%;
+    background: var(--muted);
+    box-shadow: 0 0 0 0.1875rem color-mix(in srgb, var(--muted) 18%, transparent);
+  }
+  .strip__dot[data-state="ok"] {
+    background: var(--ok);
+    box-shadow: 0 0 0 0.1875rem var(--ok-soft);
+  }
+  .strip__dot[data-state="failed"] {
+    background: var(--err);
+    box-shadow: 0 0 0 0.1875rem var(--err-soft);
+  }
+  #status {
+    margin: 0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--ok);
+    overflow-wrap: anywhere;
+  }
+  #errbox {
+    margin: 0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--err);
+    overflow-wrap: anywhere;
+  }
+  #status:empty, #errbox:empty { display: none; }
+
+  /* 顶栏右侧：快捷动作 + 主题三态 */
+  .masthead__actions {
+    grid-area: actions;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.625rem;
+  }
+  .theme {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--line);
+    border-radius: 0.375rem;
+    background: var(--surface);
+    overflow: hidden;
+    margin-inline-start: 0.125rem;
+  }
+  .theme__btn {
+    display: grid;
+    place-items: center;
+    inline-size: 1.875rem;
+    block-size: 1.875rem;
+    padding: 0;
+    border: 0;
+    border-inline-start: 1px solid var(--control-line);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .theme__btn:first-child { border-inline-start: 0; }
+  /* 显式管理四态：通用 button:hover 会铺 accent 底色，若颜色也取 accent 图标即隐身 */
+  .theme__btn:hover { background: var(--accent-soft); color: var(--accent); }
+  .theme__btn:active { background: var(--accent); color: var(--on-accent); }
+  .theme__btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -0.125rem; background: transparent; color: var(--ink); }
+  .theme__btn[aria-checked="true"] { background: var(--ink); color: var(--paper); }
+  .theme__btn[aria-checked="true"]:hover { background: var(--ink); color: var(--paper); }
+  .theme__btn[aria-checked="true"]:active { background: var(--ink); color: var(--paper); }
+  .theme__btn[aria-checked="true"]:focus-visible { background: var(--ink); color: var(--paper); }
+  .theme__btn svg { inline-size: 0.9375rem; block-size: 0.9375rem; }
+
+  /* 顶栏环境信息：常显一行小字（不折叠、不浮层） */
+  .env {
+    grid-area: env;
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    line-height: 1.4;
+    letter-spacing: 0.02em;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+
+  /* ────────── 主布局：始终三栏，各栏独立滚动，整页锁在一屏 ────────── */
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr) minmax(15rem, 21rem);
+    grid-template-areas: "left library right";
+    grid-template-rows: minmax(0, 1fr);
+    gap: var(--gap);
+    align-items: stretch;
+    min-block-size: 0;
+    block-size: 100%;
+    padding: clamp(0.75rem, 1.6vw, 1.25rem) clamp(1rem, 3vw, 2.5rem)
+             clamp(0.75rem, 1.6vw, 1.25rem);
+    overflow: hidden;
+  }
+  .column {
+    display: grid;
+    gap: var(--gap);
+    align-content: start;
+    min-inline-size: 0;
+    min-block-size: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    scrollbar-color: var(--line-strong) transparent;
+    scrollbar-width: thin;
+    padding-inline-end: 0.25rem;
+  }
+  .column--left { grid-area: left; }
+  .panel--library { grid-area: library; }
+  .column--right { grid-area: right; }
+
+  @media (min-width: 90rem) {
+    .layout { grid-template-columns: 17rem minmax(0, 1fr) 23rem; }
+  }
+
+  /* 中等宽度：收窄两侧栏，避免中栏字体库被挤成窄条 */
+  @media (max-width: 60rem) {
+    .layout { grid-template-columns: minmax(10.5rem, 14rem) minmax(0, 1fr) minmax(12.5rem, 17rem); }
+  }
+
+  @media (max-width: 52rem) {
+    .layout {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "left" "library" "right";
+      grid-template-rows: none;
+      align-content: start;
+      overflow-y: auto;
+    }
+    .column { overflow: visible; padding-inline-end: 0; }
+    .panel--library { block-size: auto; }
+    .fam-list { max-block-size: 24rem; }
+  }
+
+  /* ────────── 面板 ────────── */
+  .panel {
+    min-inline-size: 0;
+    padding: 1rem 1.125rem 1.125rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+  .panel__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-block-end: 0.75rem;
+    padding-block-end: 0.625rem;
+    border-block-end: 1px solid var(--line);
+  }
+  /* 「当前字体」标题行：应用状态贴右缘、同一行垂直居中；标题不压缩/不截断 */
+  .panel__head--now { align-items: center; }
+  .panel__head--now #nowTitle { flex: 0 0 auto; white-space: nowrap; }
+  .strip--now { flex: 0 0 auto; flex-wrap: nowrap; margin-inline-start: auto; }
+
+  h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 1.0625rem;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+    text-wrap: balance;
+  }
+  .count {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* ────────── 槽位卡 ────────── */
+  .slots { display: grid; gap: 0.5rem; }
+  /* .slot 自带 display:grid，需显式压过 UA 的 [hidden]{display:none} 覆盖 */
+  .slot[hidden] { display: none; }
+  .slot {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.25rem 0.75rem;
+    align-items: center;
+    padding: 0.625rem 0.75rem 0.6875rem;
+    border: 1px solid var(--line);
+    border-radius: 0.375rem;
+    background: var(--paper);
+  }
+  .slot__label {
+    grid-column: 1 / -1;
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.625rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .slot__value {
+    margin: 0;
+    min-inline-size: 0;
+    font-size: 0.9375rem;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+  }
+
+  .actions.now-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    margin-block-start: 0.875rem;
+  }
+  .actions.now-actions button { min-inline-size: 0; padding-inline: 0.375rem; white-space: nowrap; }
+
+  .badge {
+    display: inline-block;
+    padding: 0.1875rem 0.375rem;
+    border: 1px solid var(--line);
+    border-radius: 0.1875rem;
+    background: var(--paper-2);
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: 0.625rem;
+    letter-spacing: 0.06em;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  .badge.flag { border-color: var(--flag-bg); background: var(--flag-bg); color: var(--flag-ink); font-weight: 700; }
+
+  .hint {
+    margin: 0.5rem 0 0;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  .hint.err { color: var(--err); font-weight: 600; }
+
+  /* ────────── 按钮通用 ────────── */
+  button {
+    font: inherit;
+    font-size: 0.8125rem;
+    min-block-size: 2rem;
+    padding: 0.4375rem 0.75rem;
+    border: 1px solid transparent;
+    border-radius: 0.3125rem;
+    background: var(--ink);
+    color: var(--paper);
+    cursor: pointer;
+    transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+  }
+  button:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button:active { transform: translateY(0.0625rem); }
+  button.ghost { background: transparent; border-color: var(--control-line); color: var(--ink); }
+  button.ghost:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  button.danger { background: var(--err); border-color: var(--err); color: #fff; }
+  button.danger:hover { background: var(--err); color: #fff; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+  button:disabled:hover { background: var(--ink); border-color: transparent; color: var(--paper); }
+  button.ghost:disabled:hover { background: transparent; border-color: var(--line-strong); color: var(--ink); }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  dialog:focus-visible {
+    outline: 0.1875rem solid var(--accent);
+    outline-offset: 0.1875rem;
+  }
+
+  /* ────────── 表单 ────────── */
+  label { font-size: 0.75rem; color: var(--ink-2); }
+  input[type="search"] {
+    inline-size: 100%;
+    min-block-size: 2.5rem;
+    padding: 0.625rem 0.625rem;
+    border: 1px solid var(--control-line);
+    border-radius: 0.3125rem;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.875rem;
+    line-height: 1.5;
+  }
+  input[type="search"]::placeholder { color: var(--muted); opacity: 1; }
+  select {
+    inline-size: 100%;
+    min-block-size: 2.25rem;
+    padding: 0.4375rem 0.625rem;
+    border: 1px solid var(--control-line);
+    border-radius: 0.3125rem;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.875rem;
+  }
+
+  /* 搜索区：标签 / 输入框 / 排序筛选行之间留出呼吸，避免输入框下沿紧贴排序行 */
+  .searchbar { display: grid; gap: 0.625rem; margin-block-end: 1rem; }
+  /* 排序行：与搜索框保持一段独立间距，控件仍压缩在一行 */
+  .sortbar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin-block-start: 0.25rem;
+    padding-block: 0.125rem;
+  }
+  .langbar { display: flex; align-items: center; gap: 0.375rem; margin-inline-start: auto; }
+  .langpill {
+    padding: 0.25rem 0.5rem;
+    border: 1px solid var(--control-line);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+  }
+  .langpill:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .langpill.is-active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .sortbar label {
+    flex: 0 0 auto;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .sortbar select {
+    inline-size: auto;
+    max-inline-size: 100%;
+    min-block-size: 1.875rem;
+    padding: 0.25rem 0.5rem;
+    font-size: 0.75rem;
+  }
+
+  /* 开关行：整行可点，说明文字弱化 */
+  .ctl {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.625rem;
+    align-items: start;
+    padding: 0.5625rem 0.125rem;
+    border-block-end: 1px dashed var(--line);
+  }
+  .ctl:last-of-type { border-block-end: 0; }
+  .ctl input[type="checkbox"] {
+    inline-size: 1.125rem;
+    block-size: 1.125rem;
+    margin: 0.1875rem 0 0;
+    accent-color: var(--accent);
+  }
+  .ctl label { display: grid; gap: 0.0625rem; font-size: 0.8125rem; color: var(--ink); cursor: pointer; }
+  .ctl label strong { font-weight: 650; }
+  .ctl label span { font-size: 0.75rem; line-height: 1.4; color: var(--muted); }
+
+  .field { display: grid; gap: 0.375rem; padding-block: 0.5625rem; }
+  .field > label { font-size: 0.8125rem; font-weight: 650; color: var(--ink); }
+  .field .scale { font-family: var(--font-mono); font-size: 0.6875rem; font-weight: 400; color: var(--muted); }
+
+  .range-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.75rem; }
+  input[type="range"] {
+    inline-size: 100%;
+    block-size: 2.5rem;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+  output {
+    min-inline-size: 5.5ch;
+    text-align: end;
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ────────── 字体库 ────────── */
+  .panel--library {
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    align-content: stretch;
+    block-size: 100%;
+    min-block-size: 0;
+    overflow: hidden;
+  }
+  .fam-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+    grid-auto-rows: max-content;  /* 行高按内容算：窄宽度两行行不会压到下一行 */
+    align-content: start;
+    min-block-size: 0;
+    overflow: auto;
+    border-block-start: 1px solid var(--line);
+    scrollbar-color: var(--line-strong) transparent;
+    scrollbar-width: thin;
+    overscroll-behavior: contain;
+  }
+  /* 字体库虚拟列表：滚动容器改块级，行由脚本绝对定位，轨道高度 = 总行数 × 实测行高 */
+  #famList {
+    display: block;
+    position: relative;
+  }
+  .fam-track {
+    position: relative;
+    inline-size: 100%;
+  }
+  .fam-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 0.5rem;
+    align-items: center;
+    inline-size: 100%;
+    min-block-size: 2.75rem;
+    padding: 0.5rem 0.625rem;
+    border: 0;
+    border-block-end: 1px solid var(--control-line);
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink);
+    font-size: 0.875rem;
+    text-align: start;
+  }
+  .fam-row:hover { background: var(--paper); }
+  .fam-row:focus-visible { outline-offset: -0.1875rem; }
+  .fam-row.current { background: var(--accent-soft); }
+
+  /* 字体库行三行样张：第一行粗体族名 + 星标 + 操作，第二行西文样张，
+     第三行中日韩样张（标签跟在行尾）。行高随内容收紧，不额外加行。 */
+  .fam-row--samples {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "star name actions"
+      "samples samples samples";
+    gap: 0.125rem 0.5rem;
+    min-block-size: 0;
+    padding: 0.375rem 0.5rem 0.4375rem;
+  }
+  .fam-row--samples .star { grid-area: star; }
+  .fam-row--samples .fam-name {
+    grid-area: name;
+    min-inline-size: 0;
+  }
+  .fam-row--samples .fam-actions { grid-area: actions; }
+  .fam-samples {
+    grid-area: samples;
+    display: grid;
+    gap: 0.0625rem;
+    min-inline-size: 0;
+  }
+  .fam-sample {
+    display: block;
+    min-inline-size: 0;
+    font-weight: 400;
+    font-synthesis-weight: none;
+    font-size: 0.75rem;
+    line-height: 1.3;
+    color: var(--ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .fam-sample--cjk,
+  .fam-sample--latin {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+  }
+  .fam-sample__text {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fam-samples .fam-tags { flex: none; margin-inline-start: auto; }
+
+  .fam-name {
+    min-inline-size: 0;
+    font-weight: 600;
+    font-synthesis-weight: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* 族名用字体自身渲染，同时作为「点选预览」按钮：去掉按钮默认外观 */
+  button.fam-name {
+    min-block-size: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    font-synthesis-weight: none;
+    text-align: start;
+    cursor: pointer;
+  }
+  button.fam-name:hover { background: transparent; border-color: transparent; color: var(--accent); }
+  button.fam-name:active { transform: none; }
+  button.fam-name:focus-visible { outline-offset: -0.0625rem; }
+  .fam-row.previewed { box-shadow: inset 0.1875rem 0 0 var(--accent); }
+  .fam-tags { display: flex; gap: 0.25rem; }
+  .fam-actions {
+    display: flex;
+    gap: 0.375rem;
+    opacity: 0.72;
+    transition: opacity 0.16s ease;
+  }
+  .fam-row:hover .fam-actions,
+  .fam-row:focus-within .fam-actions { opacity: 1; }
+  .fam-actions button {
+    min-block-size: 1.75rem;
+    padding: 0.25rem 0.5rem;
+    border-radius: 0.25rem;
+    font-size: 0.75rem;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  button.star {
+    display: grid;
+    place-items: center;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    min-block-size: 0;
+    padding: 0;
+    border: 1px solid var(--control-line);
+    border-radius: 50%;
+    background: transparent;
+    color: var(--muted);
+    font-size: 0.875rem;
+    line-height: 1;
+  }
+  button.star:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  button.star[aria-pressed="true"] {
+    background: var(--flag-bg);
+    border-color: var(--flag-bg);
+    color: var(--flag-ink);
+  }
+
+  /* ────────── 实时样张（固定墨底打样卡） ────────── */
+  .panel--specimen {
+    padding: 0;
+    border-color: var(--spec-bg);
+    background: var(--spec-bg);
+    color: var(--spec-ink);
+    overflow: clip;
+  }
+  .panel--specimen .panel__head {
+    margin: 0;
+    padding: 1rem 1.125rem 0.75rem;
+    border-block-end-color: var(--spec-line);
+  }
+  .panel--specimen h2 { color: var(--spec-ink); }
+  .panel--specimen progress { accent-color: var(--accent); inline-size: 7rem; block-size: 0.375rem; vertical-align: middle; }
+
+  .specimen {
+    display: grid;
+    gap: 0.5rem;
+    padding: 0.875rem 1.125rem 1.125rem;
+  }
+  .specimen__meta {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.04em;
+    color: var(--spec-muted);
+    overflow-wrap: anywhere;
+  }
+  .specimen__state {
+    margin: 0;
+    min-block-size: 1.3em;
+    font-size: 0.75rem;
+    color: var(--spec-muted);
+  }
+  /* 预览卡默认禁用合成粗体（与面板 .fp-prev/.fp-ex-line 同口径）；
+     关闭「不使用合成加粗」时由 body.allow-synth 放开，700 行才允许浏览器合成 */
+  .specimen__line { margin: 0; overflow-wrap: anywhere; font-synthesis-weight: none; }
+  body.allow-synth .specimen__line { font-synthesis-weight: auto; }
+  .specimen__line--en {
+    font-size: clamp(1.5rem, 1.1rem + 1.6vw, 2.5rem);
+    line-height: 1.12;
+    letter-spacing: -0.02em;
+  }
+  .specimen__line--zh {
+    font-size: clamp(1.25rem, 1rem + 1vw, 1.875rem);
+    font-weight: 700;
+    line-height: 1.32;
+  }
+  .specimen__duo {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+    gap: 0.25rem 1rem;
+    padding-block-start: 0.625rem;
+    border-block-start: 1px solid var(--spec-line);
+  }
+  .specimen__duo p {
+    margin: 0;
+    font-size: clamp(1rem, 0.9rem + 0.4vw, 1.25rem);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  /* ────────── 历史 ────────── */
+  .history-list {
+    display: grid;
+    grid-auto-rows: max-content;
+    gap: 0;
+    margin: 0 0 0.75rem;
+    padding: 0;
+    list-style: none;
+    border-block-start: 1px solid var(--line);
+  }
+  .history-list li { min-inline-size: 0; }
+  /* 历史行完全复用字体库行成分（星标 / 自身字体族名 / 标签 / 设西文·设中日韩），
+     左栏较窄，标签与操作按钮排到第二行 */
+  .fam-row--history {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "star name name"
+      "tags tags actions";
+    gap: 0.25rem 0.5rem;
+    min-block-size: 2.5rem;
+    padding: 0.4375rem 0.5rem;
+  }
+  .fam-row--history .star { grid-area: star; }
+  .fam-row--history .fam-name { grid-area: name; }
+  .fam-row--history .fam-tags { grid-area: tags; justify-content: flex-start; flex-wrap: wrap; }
+  .fam-row--history .fam-actions { grid-area: actions; }
+
+  /* 三栏窄宽度（约 1020）：字体库行动作加宽后单行放不下，标签与按钮换到第二行，
+     族名独占第一行剩余宽度，避免横向溢出。带样张的行三行结构固定，不参与此换行。 */
+  @media (min-width: 52.0625rem) and (max-width: 64rem) {
+    .fam-row:not(.fam-row--samples) {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas:
+        "star name name"
+        "tags tags actions";
+      gap: 0.25rem 0.5rem;
+      min-block-size: 2.5rem;
+      padding: 0.4375rem 0.5rem;
+    }
+    .fam-row:not(.fam-row--samples) .star { grid-area: star; }
+    .fam-row:not(.fam-row--samples) .fam-name { grid-area: name; }
+    .fam-row:not(.fam-row--samples) .fam-tags { grid-area: tags; justify-content: flex-start; flex-wrap: wrap; }
+    .fam-row:not(.fam-row--samples) .fam-actions { grid-area: actions; }
+  }
+
+  .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+
+  .sr-only {
+    position: absolute;
+    clip-path: inset(50%);
+    overflow: hidden;
+    inline-size: 1px;
+    block-size: 1px;
+    margin: -1px;
+    padding: 0;
+    border: 0;
+    white-space: nowrap;
+  }
+
+  #resetDlg { inline-size: min(92vw, 22rem); }
+
+  dialog {
+    inline-size: min(92vw, 46rem);
+    max-block-size: 88dvh;
+    padding: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: 0.625rem;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 2rem 5rem -2.5rem rgba(12, 10, 8, 0.7);
+  }
+  dialog::backdrop { background: rgba(12, 10, 8, 0.58); }
+  .picker__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 1rem 1.25rem 0.75rem;
+    border-block-end: 1px solid var(--line);
+  }
+  .picker__body {
+    display: grid;
+    gap: 0.5rem;
+    padding: 0.75rem 1.25rem 1.25rem;
+    max-block-size: calc(88dvh - 4.5rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+
+  /* ────────── 入场编排（尊重减少动态偏好） ────────── */
+  @media (prefers-reduced-motion: no-preference) {
+    .panel { animation: rise 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+    .column--left .panel:nth-child(2) { animation-delay: 0.06s; }
+    .column--right .panel:nth-child(2) { animation-delay: 0.06s; }
+    .column--right .panel:nth-child(3) { animation-delay: 0.12s; }
+
+    @keyframes rise {
+      from { opacity: 0; transform: translateY(0.5rem); }
+      to { opacity: 1; transform: none; }
+    }
+  }
+
+  /* ────────── 窄屏：状态带换到标题下方一行，标题与动作互不挤压 ────────── */
+  @media (max-width: 72rem) {
+    .masthead {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas:
+        "brand actions"
+        "status status"
+        "env env";
+    }
+    .masthead__actions { gap: 0.5rem; }
+  }
+
+  /* ────────── 矮窗口：压缩顶栏与内边距，三栏仍在一屏内可用 ────────── */
+  @media (max-height: 40rem) {
+    .masthead { padding-block: 0.4375rem; gap: 0.25rem 1rem; }
+    .brand { gap: 0.625rem; }
+    .brand__mark { inline-size: 2.25rem; block-size: 2.25rem; font-size: 1.125rem; }
+    .eyebrow { font-size: 0.625rem; }
+    h1 { margin-block-start: 0; font-size: 1.25rem; }
+    .strip { gap: 0.125rem 0.625rem; }
+    .strip__item { font-size: 0.625rem; }
+    .strip__item + .strip__item { padding-inline-start: 0.625rem; }
+    .theme__btn { inline-size: 1.75rem; block-size: 1.75rem; }
+    .layout { gap: 0.75rem; padding-block: 0.75rem; }
+    .column { gap: 0.75rem; }
+    .panel { padding: 0.75rem 0.875rem 0.875rem; }
+    .panel__head { margin-block-end: 0.5rem; padding-block-end: 0.4375rem; }
+    .slot { padding: 0.5rem 0.625rem; }
+    .specimen { padding: 0.75rem 0.875rem 0.875rem; gap: 0.375rem; }
+    .specimen__line--en { font-size: 1.375rem; }
+    .specimen__line--zh { font-size: 1.125rem; }
+  }
+
+  @media (max-width: 40rem) {
+    .masthead {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas:
+        "brand"
+        "actions"
+        "status"
+        "env";
+    }
+    .masthead__actions { justify-content: flex-start; }
+    .brand__mark { inline-size: 2.5rem; block-size: 2.5rem; font-size: 1.25rem; }
+    .fam-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+    .fam-actions { grid-column: 2 / -1; justify-content: flex-end; padding-block-start: 0.25rem; }
+    .fam-tags { grid-column: 2 / -1; }
+  }
+</style>
+</head>
+<body>
+<header class="masthead">
+  <div class="brand">
+    <span class="brand__mark" aria-hidden="true">Aa</span>
+    <div class="brand__text">
+      <p class="eyebrow">DeckyFontPicker</p>
+      <h1>字体工作台</h1>
+    </div>
+  </div>
+  <div class="masthead__status">
+    <p id="status" role="status" aria-live="polite"></p>
+    <p id="errbox" role="alert"></p>
+  </div>
+  <div class="masthead__actions">
+    <div class="theme" role="radiogroup" aria-label="主题">
+      <button type="button" class="theme__btn" data-theme-choice="light" role="radio" aria-checked="false" title="浅色" aria-label="浅色主题">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>
+      </button>
+      <button type="button" class="theme__btn" data-theme-choice="dark" role="radio" aria-checked="false" title="深色" aria-label="深色主题">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a7 7 0 1 0 10.5 10.5Z"/></svg>
+      </button>
+      <button type="button" class="theme__btn" data-theme-choice="auto" role="radio" aria-checked="false" title="跟随系统" aria-label="跟随系统主题">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16" stroke-linecap="round"/><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor" stroke="none"/></svg>
+      </button>
+    </div>
+  </div>
+  <p class="env" id="env">UA 读取中…</p>
+</header>
+
+<main class="layout">
+  <aside class="column column--left">
+    <section class="panel" aria-labelledby="nowTitle">
+      <div class="panel__head panel__head--now">
+        <h2 id="nowTitle">当前字体</h2>
+        <ul class="strip strip--now" aria-label="运行状态">
+          <li class="strip__item" title="当前字体的应用状态"><span class="strip__dot" id="stripDot" data-state="idle" aria-hidden="true"></span><span id="stripState">读取中…</span></li>
+        </ul>
+      </div>
+      <div class="slots">
+        <div class="slot">
+          <p class="slot__label" id="latinLabel">全局字体</p>
+          <p class="slot__value" id="latinVal">读取中…</p>
+        </div>
+        <div class="slot" id="cjkSlot" hidden>
+          <p class="slot__label" id="cjkLabel">中日韩槽</p>
+          <p class="slot__value" id="cjkVal">读取中…</p>
+        </div>
+      </div>
+      <div class="actions now-actions">
+        <button type="button" id="reapplyBtn">重新注入</button>
+        <button type="button" id="resetBtn" class="ghost">恢复默认</button>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="historyTitle">
+      <div class="panel__head">
+        <h2 id="historyTitle">使用历史</h2>
+      </div>
+      <ol id="historyList" class="history-list"></ol>
+      <p class="hint" id="historyEmpty">暂无使用记录</p>
+      <button type="button" id="clearHistory" class="ghost">清空历史记录</button>
+    </section>
+  </aside>
+
+  <section class="panel panel--library" aria-labelledby="libTitle">
+    <div class="panel__head">
+      <h2 id="libTitle">字体库</h2>
+      <span id="famCount" class="count"></span>
+    </div>
+    <div class="searchbar">
+      <input type="search" id="search" autocomplete="off" autocapitalize="none"
+             spellcheck="false" placeholder="输入字体名称搜索，例如 Noto Sans CJK">
+      <div class="sortbar">
+        <label for="famSort">排序</label>
+        <select id="famSort">
+          <option value="time" selected>按时间</option>
+          <option value="name">按名称</option>
+        </select>
+        <div class="langbar" id="famLang" role="group" aria-label="语言筛选">
+          <button type="button" class="langpill is-active" data-lang="latin">西文</button>
+          <button type="button" class="langpill" data-lang="zh">中文</button>
+          <button type="button" class="langpill" data-lang="ja">日文</button>
+          <button type="button" class="langpill" data-lang="ko">韩文</button>
+        </div>
+      </div>
+    </div>
+    <div id="famList" class="fam-list" role="list"></div>
+  </section>
+
+  <aside class="column column--right">
+    <section class="panel panel--specimen" aria-labelledby="pvTitle">
+      <div class="panel__head">
+        <h2 id="pvTitle">实时样张</h2>
+      </div>
+      <div class="specimen">
+        <p class="specimen__meta" id="pvFamily"></p>
+        <p class="specimen__state"><progress id="pvProgress" hidden aria-label="样张加载中"></progress><span id="pvState"></span></p>
+        <p class="specimen__line specimen__line--en" id="pvLine400">The quick brown fox jumps over 0123</p>
+        <p class="specimen__line specimen__line--zh" id="pvLine700" style="font-weight: 700;">永和九年 岁在癸丑 汉字预览</p>
+        <div class="specimen__duo">
+          <p id="pvLinesJa">いろはにほへと 漢字カタカナ</p>
+          <p id="pvLinesKo">다람쥐 헌 쳇바퀴 한글</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel panel--tune" aria-labelledby="otherTitle">
+      <div class="panel__head">
+        <h2 id="otherTitle">其他设置</h2>
+      </div>
+
+      <div class="ctl">
+        <input type="checkbox" id="ctlSplit">
+        <label for="ctlSplit"><strong>按语言注入</strong></label>
+      </div>
+      <div class="ctl">
+        <input type="checkbox" id="ctlSynth">
+        <label for="ctlSynth"><strong>不使用合成加粗</strong></label>
+      </div>
+
+      <div class="field">
+        <label for="ctlPvCache">样张缓存上限 <span class="scale">MB</span></label>
+        <div class="range-row">
+          <input type="range" id="ctlPvCache" min="1" max="30" step="1" value="8"
+                 aria-valuetext="8 MB">
+          <output id="ctlPvCacheOut" for="ctlPvCache">8 MB</output>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="faceCache">字体缓存上限 <span class="scale">MB</span></label>
+        <div class="range-row">
+          <input type="range" id="faceCache" min="64" max="1024" step="1" value="256"
+                 aria-valuetext="256 MB">
+          <output id="faceCacheOut" for="faceCache">256 MB</output>
+        </div>
+      </div>
+    </section>
+  </aside>
+</main>
+
+<dialog id="resetDlg" closedby="any" aria-labelledby="resetDlgTitle">
+  <div class="picker__head">
+    <h2 id="resetDlgTitle">恢复 Steam 默认字体？</h2>
+  </div>
+  <div class="picker__body">
+    <div class="actions">
+      <button type="button" id="resetConfirm" class="danger">确定</button>
+      <button type="button" id="resetCancel" class="ghost">取消</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+(function () {
+  "use strict";
+  var qs = new URLSearchParams(location.search);
+  var token = qs.get("token") || "";
+  var latest = null;     // 最新状态矩阵：初始 GET 或任一 POST 的响应 payload
+  var busy = false;      // 防双击连发
+  var pvKey = null;      // 预览卡当前已加载的 family（避免重复加载）
+  var pvPick = null;     // 字体库点选的预览 family（null = 跟随当前注入）
+  var famSort = "time";  // 字体库排序：time = 安装时间新→旧（与插件面板一致） | name = 后端默认序
+  var famLang = "latin";  // 语言筛选：与面板语言胶囊一致，单选、默认西文
+  var famRowMap = {};    // family → 列表行元素（点选高亮，不重建 DOM）
+  var PV_FAMILY = "fpEditorPreview";  // FontFace 注册族名前缀（页面私有 + 序号去重）
+  var pvFaceSeq = 0;
+  var pvFaceNames = {};  // family → 唯一 FontFace family 名（不同字体互不覆盖）
+  var pvFaceDone = {};   // family|weight → 已加载（切换回同一字体不重复加载）
+  // 字体库行样张：按 family 缓存字体加载状态，行进入渲染窗口才触发加载
+  var sampleState = {};  // family → {status: "loading"|"ready"|"fail", cssName, bold}
+  var sampleRows = {};   // family → [{name, latin, cjk}]（行复用/回收时同步更新）
+  var sampleQueue = [];     // 待加载 family 队列（限制并发，避免首屏一次抽几十个字体）
+  var sampleActive = 0;
+  var SAMPLE_MAX_PARALLEL = 3;
+
+  // 样张文本与面板 SAMPLES 同源（改样张必须同步后端 _prepare_preview_face 的盐）
+  var SAMPLE_EN = "The quick brown fox jumps over 0123";
+  var SAMPLE_ZH = "永和九年 岁在癸丑 汉字预览";
+  var SAMPLE_JA = "いろはにほへと 漢字カタカナ";
+  var SAMPLE_KO = "다람쥐 헌 쳇바퀴 한글";
+  // mime → FontFace source 的 format 提示（面板 MIME_FORMAT 同款映射）
+  var MIME_FORMAT = {
+    "font/woff2": "woff2",
+    "font/woff": "woff",
+    "font/otf": "opentype",
+    "font/ttf": "truetype"
+  };
+
+  function el(id) { return document.getElementById(id); }
+  function node(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;  // XSS 红线：一律 textContent
+    return n;
+  }
+  function api(name) { return "/config/api/" + name + "?token=" + encodeURIComponent(token); }
+  function setStatus(text) { el("status").textContent = text || ""; }
+  function setErr(text) { el("errbox").textContent = text || ""; if (text) setStatus(""); }
+
+  // ---- 主题三态：light / dark / auto（移除 data-theme 即跟随系统），localStorage 持久化 ----
+  var THEME_KEY = "fp-editor-theme";
+  function themeButtons() { return [].slice.call(document.querySelectorAll(".theme__btn")); }
+  function applyTheme(choice, persist) {
+    var root = document.documentElement;
+    if (choice === "light" || choice === "dark") root.setAttribute("data-theme", choice);
+    else root.removeAttribute("data-theme");
+    var btns = themeButtons();
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].setAttribute("aria-checked",
+        btns[i].getAttribute("data-theme-choice") === choice ? "true" : "false");
+    }
+    if (persist) {
+      try { localStorage.setItem(THEME_KEY, choice); } catch (e) { /* 隐私模式忽略 */ }
+    }
+  }
+  var savedTheme = "auto";
+  try { savedTheme = localStorage.getItem(THEME_KEY) || "auto"; } catch (e) { /* ignore */ }
+  if (savedTheme !== "light" && savedTheme !== "dark") savedTheme = "auto";
+  applyTheme(savedTheme, false);
+  function absUrl(url) {
+    // D6：预览字体 URL 一律相对路径（页面同源，不写死 host，换端口无需改页面）
+    if (typeof url !== "string" || url.indexOf("/f/") < 0) return null;
+    return location.origin + url.slice(url.indexOf("/f/"));
+  }
+  // 族名 → CSS font-family 值：加引号转义，缺失时回落到页面 UI 字体
+  function cssFamily(family) {
+    var name = String(family).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    return '"' + name + '", var(--font-ui)';
+  }
+  // 语言归属：有效中文 = fontconfig 标 zh 或基本汉字覆盖达标（zh_extra）。
+  // 字体自报 primary 只有在该语言覆盖为真时才算数；否则按 中文→日文→韩文→西文 回退。
+  // 与面板 primaryLang 同一规则，两边结果必须一致。
+  function primaryLangOf(item) {
+    var zh = !!(item && (item.zh || item.zh_extra));
+    var declared = item && item.primary;
+    if ((declared === "zh" && zh) || (declared === "ja" && item.ja) ||
+        (declared === "ko" && item.ko)) {
+      return declared;
+    }
+    if (zh) return "zh";
+    if (item && item.ja) return "ja";
+    if (item && item.ko) return "ko";
+    return "latin";
+  }
+  // 字体库排序：按安装时间（install_mtime 为字体文件落盘 ctime，新→旧）
+  function sortFamilies(list) {
+    var arr = list.slice();
+    if (famSort === "time") {
+      arr.sort(function (a, b) {
+        var ta = a.install_mtime || 0, tb = b.install_mtime || 0;
+        if (tb !== ta) return tb - ta;
+        return a.family.toLowerCase() < b.family.toLowerCase() ? -1 : 1;
+      });
+    }
+    return arr;
+  }
+  function famHit(item, q) {
+    var lower = q.toLowerCase();
+    if ((item.family || "").toLowerCase().indexOf(lower) >= 0) return true;
+    var aliases = item.aliases || [];
+    for (var i = 0; i < aliases.length; i++) {
+      if (String(aliases[i] || "").toLowerCase().indexOf(lower) >= 0) return true;
+    }
+    return false;
+  }
+
+  // ---- 写请求：JSON.stringify + application/json；成功即用响应重渲染（pre.4 idiom）----
+
+  function post(name, payload, okMsg, done) {
+    if (busy) {
+      // 并发请求被丢弃时控件可能已被乐观改动，立即拉回真实状态
+      if (latest) renderAll(latest, true);
+      setStatus("上一步操作进行中，已恢复控件状态");
+      return;
+    }
+    busy = true;
+    fetch(api(name), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (res) {
+      return res.text().then(function (txt) { return { status: res.status, txt: txt }; });
+    }).then(function (r) {
+      var data = null;
+      try { data = JSON.parse(r.txt); } catch (e) { /* 非 JSON 响应（如网关层错误页） */ }
+      if (data && data.error) {
+        // 失败红字提示响应原文。以 error 键在场判失败：既有 RPC 拒绝返回
+        // {"ok": false, ..., **payload} 会被 payload 的 ok:true 覆盖（面板 call()
+        // 同款按 error 文本判定的口径）。
+        setErr("操作失败：" + data.error);
+        if (latest) renderAll(latest, true);  // 失败必须回滚乐观控件，避免 UI 与真实状态分叉
+      } else if (data && data.ok === true) {
+        renderAll(data);       // 即时生效：响应统一带最新状态矩阵
+        setErr("");
+        setStatus(okMsg || "已生效");
+        if (done) done(data);
+      } else {
+        setErr("操作失败，请稍后重试。");
+        if (latest) renderAll(latest, true);
+      }
+    }).catch(function (e) {
+      setErr("操作失败，请稍后重试。");
+      if (latest) renderAll(latest, true);
+    }).then(function () {
+      busy = false;
+    });
+  }
+
+  // ---- 渲染 -------------------------------------------------------------- //
+
+  // 面板同款口径（dist/index.js L1716/1733/1748/1766 对齐）：
+  // preview_cache_mb 1-30 收敛，缺省 8。
+  function previewCacheMbOf(data) {
+    var mb = 8;
+    if (typeof data.preview_cache_mb === "number") mb = Math.max(1, Math.min(30, data.preview_cache_mb | 0));
+    return mb;
+  }
+
+  // 控件同步护栏：正在操作的控件不被稍后到达的 payload 拉回（force=true 用于失败回滚）
+  function syncCheck(id, on) {
+    var n = el(id);
+    var force = arguments[2];
+    if (force || document.activeElement !== n) n.checked = on;
+  }
+
+  function syncPvSlider(mb) {
+    el("ctlPvCacheOut").textContent = mb + " MB";
+    el("ctlPvCache").setAttribute("aria-valuetext", mb + " MB");
+  }
+
+  // 顶栏状态带：当前字体的应用状态（字体名在左栏槽位、数量在字体库标题，避免重复）
+  function renderStrip(data) {
+    var level = data.inject_level;
+    var ok = level === "done" || level === "healed";
+    el("stripDot").setAttribute("data-state", level === "failed" ? "failed" : (ok ? "ok" : "idle"));
+    el("stripState").textContent = level === "failed" ? "应用失败" : (ok ? "已应用" : "尚未应用");
+  }
+
+  function renderAll(data, force) {
+    latest = data;
+    renderStrip(data);
+    // 槽位行（当前选中显示全名，§2.5.6「另一处完整呈现」路线）
+    el("latinVal").textContent = data.family || "未选择";
+    el("cjkVal").textContent = data.family_cjk || "跟随系统";
+    // 关闭「按语言注入」时只有一个全局字体槽（全部语言共用）；开启时才是西文槽 + 中日韩槽
+    el("cjkSlot").hidden = !data.cjk_split;
+    el("latinLabel").textContent = data.cjk_split ? "西文槽" : "全局字体";
+    // face 缓存滑块同步（不拉回正在拖动的控件；失败回滚时 force 强制同步）
+    var slider = el("faceCache");
+    if (force || document.activeElement !== slider) {
+      var mb = 256;
+      if (typeof data.face_cache_mb === "number") mb = data.face_cache_mb;
+      slider.value = String(mb);
+      syncSlider(mb);
+    }
+    // 「按语言注入」开关与档位控件同步（D6 返工：面板 set_split_options 全集，护栏同款）
+    syncCheck("ctlSplit", !!data.cjk_split, force);
+    syncCheck("ctlSynth", data.synth_weight_none !== false, force);  // 缺省=开（后端口径）
+    // 预览卡与注入同口径消费禁合成开关：开=只有真实字重面参与匹配，关=允许合成
+    document.body.classList.toggle("allow-synth", data.synth_weight_none === false);
+    var pvMb = previewCacheMbOf(data);
+    if (force || document.activeElement !== el("ctlPvCache")) {
+      el("ctlPvCache").value = String(pvMb);
+      syncPvSlider(pvMb);
+    }
+    renderHistory(data);
+    renderFamList();
+    renderPreview(data);
+  }
+
+  function renderHistory(data) {
+    var list = el("historyList");
+    list.textContent = "";
+    var history = data.history || [];
+    var fams = data.families || [];
+    var favorites = data.favorites || [];
+    var marked = pvPick || data.family;
+    for (var i = 0; i < history.length; i++) {
+      (function (family) {
+        var meta = null;
+        for (var j = 0; j < fams.length; j++) {
+          if (fams[j].family === family) { meta = fams[j]; break; }
+        }
+        // 与字体库完全一致：点行只切右侧预览，星标/设西文/设中日韩 走行内按钮
+        var row = famRow(meta || { family: family }, favorites,
+                         data.family, data.family_cjk, family === marked);
+        row.classList.add("fam-row--history");
+        row.removeAttribute("role");  // 外层 li 已是 listitem
+        var li = node("li");
+        li.appendChild(row);
+        list.appendChild(li);
+      })(history[i]);
+    }
+    el("historyEmpty").hidden = history.length > 0;
+    el("clearHistory").disabled = history.length === 0;
+  }
+
+  // 点选列表字体 → 右侧样张切到该字体（不改注入，仅预览）
+  function previewFamily(family) {
+    pvPick = family;
+    var prev = el("famList").querySelector(".fam-row.previewed");
+    if (prev) prev.classList.remove("previewed");
+    if (famRowMap[family]) famRowMap[family].classList.add("previewed");
+    if (latest) renderPreview(latest);
+  }
+
+  // 设西文 / 设中日韩 成功后：预览回到新注入的字体，避免停在点选预览上
+  function afterApply() {
+    pvPick = null;
+    if (latest) {
+      renderFamList();
+      renderPreview(latest);
+    }
+  }
+
+  // ---- 字体库行样张：滚进视口的行才按需加载该字体的预览子集（400 + 有则 700）----
+
+  function loadFaceOnce(cssName, url, mime, weight, family) {
+    var key = family + "|" + weight;
+    if (pvFaceDone[key]) return Promise.resolve(true);
+    return loadFace(cssName, url, mime, weight).then(function () {
+      pvFaceDone[key] = true;
+      return true;
+    });
+  }
+
+  // 族名行只按字体默认命中的字重显示（常规 400，不做字重合成）。
+  function applySampleFont(family) {
+    var st = sampleState[family];
+    if (!st || st.status !== "ready") return;
+    var css = "'" + st.cssName + "', var(--font-ui)";
+    var rows = sampleRows[family] || [];
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      r.name.style.fontFamily = css;
+      r.latin.style.fontFamily = css;
+      if (r.cjk) r.cjk.style.fontFamily = css;
+    }
+  }
+
+  function pumpSampleQueue() {
+    while (sampleActive < SAMPLE_MAX_PARALLEL && sampleQueue.length > 0) {
+      loadSampleFont(sampleQueue.shift());
+    }
+  }
+
+  function loadSampleFont(family) {
+    var st = sampleState[family];
+    if (!st || st.status !== "loading" || st.started) return;
+    st.started = true;
+    sampleActive += 1;
+    fetch(api("preview_font"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ family: family })
+    }).then(function (res) {
+      return res.text();
+    }).then(function (txt) {
+      var data = null;
+      try { data = JSON.parse(txt); } catch (e) { /* 非 JSON 响应 */ }
+      if (!data || data.ok !== true || typeof data.url !== "string") {
+        throw new Error("no preview");
+      }
+      // 按真实字重注册全部面（400/500/600/700…），600 请求才能命中最近的真面。
+      // 旧后端只给 url/bold_url 时退化为 400 + 700 两条。
+      var faceList = (Array.isArray(data.faces) && data.faces.length)
+        ? data.faces
+        : [{ weight: 400, url: data.url, mime: data.mime }].concat(
+            data.bold_url ? [{ weight: 700, url: data.bold_url, mime: data.bold_mime }] : []);
+      var jobs = faceList.map(function (f) {
+        return loadFaceOnce(st.cssName, f.url, f.mime, f.weight, family)
+          .catch(function () { return false; });  // 单字重失败不拖垮其它面
+      });
+      return Promise.all(jobs).then(function () {
+        st.status = "ready";
+        applySampleFont(family);
+      });
+    }).catch(function () {
+      st.status = "fail";  // 无样张字形等预期失败：保留回退字体显示，不再重试
+    }).then(function () {
+      sampleActive -= 1;
+      pumpSampleQueue();
+    });
+  }
+
+  function requestSampleFont(family) {
+    if (!family || sampleState[family]) return;
+    sampleState[family] = { status: "loading", cssName: faceNameOf(family), bold: false };
+    sampleQueue.push(family);
+    pumpSampleQueue();
+  }
+
+  // 中日韩样张：优先该字体声明支持的文字，都没有时用中文样张（浏览器逐字回退）
+  function cjkSampleOf(item) {
+    var lang = primaryLangOf(item);
+    if (lang === "zh") return SAMPLE_ZH;
+    if (lang === "ja") return SAMPLE_JA;
+    if (lang === "ko") return SAMPLE_KO;
+    return "";
+  }
+
+  // 行壳：虚拟列表复用同一批节点，只在绑定到不同字体或状态变化时重建内容
+  function makeFamRowShell(withSamples) {
+    var row = node("div", "fam-row");
+    row.setAttribute("role", "listitem");
+    if (withSamples) row.classList.add("fam-row--samples");
+    return row;
+  }
+
+  // 填充行内容；isProbe=true 时只用于测量行高，不注册样张、不发预览请求
+  function fillFamRow(row, item, favorites, currentLatin, currentCjk, previewed, withSamples, isProbe) {
+    row.textContent = "";
+    row.classList.toggle("previewed", !!previewed);
+    row.classList.toggle("fam-row--samples", !!withSamples);
+    if (withSamples) row.setAttribute("data-fam", item.family);
+    else row.removeAttribute("data-fam");
+    var star = node("button", "star");
+    star.type = "button";
+    var fav = favorites.indexOf(item.family) >= 0;
+    star.setAttribute("aria-pressed", fav ? "true" : "false");
+    star.setAttribute("aria-label", (fav ? "取消收藏 " : "收藏 ") + item.family);
+    star.textContent = fav ? "★" : "☆";
+    star.addEventListener("click", function () {
+      post("toggle_favorite", { family: item.family },
+        fav ? "已取消收藏 " + item.family : "已收藏 " + item.family);
+    });
+    row.appendChild(star);
+    // 族名用该字体自身渲染（字体族名即样张）；全名留在 DOM（§2.5.6）
+    var name = node("button", "fam-name", item.family);
+    name.type = "button";
+    name.setAttribute("aria-label", "预览 " + item.family);
+    name.title = "点击在右侧预览 " + item.family;
+    name.style.fontFamily = cssFamily(item.family);
+    name.addEventListener("click", function () { previewFamily(item.family); });
+    row.appendChild(name);
+    var tags = node("span", "fam-tags");
+    if (item.zh || item.zh_extra) tags.appendChild(node("span", "badge", "中"));
+    if (item.ja) tags.appendChild(node("span", "badge", "日"));
+    if (item.ko) tags.appendChild(node("span", "badge", "韩"));
+    if (item.mono) tags.appendChild(node("span", "badge", "等宽"));
+    // 粗体标签：按后端真实注册面判定（has_bold = 存在 >=600 的面），与面板同口径
+    tags.appendChild(node("span", "badge", item.has_bold ? "有粗体" : "无粗体"));
+    var actions = node("span", "fam-actions");
+    if (latest && latest.cjk_split) {
+      // 分槽开启：两个槽位各自有动作，语义与面板「应用西文 / 中日韩」一致
+      var bLatin = node("button", "ghost", "设西文");
+      bLatin.type = "button";
+      bLatin.setAttribute("aria-label", "把 " + item.family + " 设为西文槽");
+      if (item.family === currentLatin) bLatin.disabled = true;
+      bLatin.addEventListener("click", function () {
+        post("set_font", { family: item.family }, "已设置西文槽：" + item.family, afterApply);
+      });
+      actions.appendChild(bLatin);
+      var bCjk = node("button", "ghost", "设中日韩");
+      bCjk.type = "button";
+      bCjk.setAttribute("aria-label", "把 " + item.family + " 设为中日韩槽字体");
+      if (item.family === currentCjk) bCjk.disabled = true;
+      bCjk.addEventListener("click", function () {
+        post("set_cjk_font", { family: item.family }, "已设置中日韩槽：" + item.family, afterApply);
+      });
+      actions.appendChild(bCjk);
+    } else {
+      // 分槽关闭：只有一个全局字体，动作是整体应用（set_font），不提西文/中日韩
+      var bApply = node("button", "ghost", "应用");
+      bApply.type = "button";
+      bApply.setAttribute("aria-label", "把 " + item.family + " 应用为全局字体（全部语言）");
+      if (item.family === currentLatin) bApply.disabled = true;
+      bApply.addEventListener("click", function () {
+        post("set_font", { family: item.family }, "已应用全局字体：" + item.family, afterApply);
+      });
+      actions.appendChild(bApply);
+    }
+    row.appendChild(actions);
+    if (!withSamples) {
+      row.appendChild(tags);
+      return;
+    }
+    // 第二、三行样张：西文 + 中日韩；无中日韩字形时标签跟在西文行尾，
+    // 不额外占行（标签区含语言/等宽/粗体，随行复用重建）
+    var samples = node("div", "fam-samples");
+    var latin = node("span", "fam-sample fam-sample--latin");
+    var latinText = node("span", "fam-sample__text", SAMPLE_EN);
+    latinText.setAttribute("aria-hidden", "true");
+    latin.appendChild(latinText);
+    latin.style.fontFamily = cssFamily(item.family);
+    samples.appendChild(latin);
+    var cjk = null;
+    if (primaryLangOf(item) !== "latin") {
+      cjk = node("span", "fam-sample fam-sample--cjk");
+      var cjkText = node("span", "fam-sample__text", cjkSampleOf(item));
+      cjkText.setAttribute("aria-hidden", "true");
+      cjk.style.fontFamily = cssFamily(item.family);
+      cjk.appendChild(cjkText);
+      cjk.appendChild(tags);
+      samples.appendChild(cjk);
+    } else {
+      latin.appendChild(tags);
+    }
+    row.appendChild(samples);
+    if (isProbe) return;  // 测量探针不进入样张状态机
+    if (row.__fam && row.__fam !== item.family && sampleRows[row.__fam]) {
+      sampleRows[row.__fam] = [];  // 行被复用给别的字体，清掉旧绑定
+    }
+    row.__fam = item.family;
+    var entry = { name: name, latin: latin, cjk: cjk };
+    sampleRows[item.family] = [entry];  // 每族只保留当前行的一份引用
+    if (sampleState[item.family] && sampleState[item.family].status === "ready") {
+      applySampleFont(item.family);
+    }
+    requestSampleFont(item.family);  // 只对已渲染（视口附近）的行发请求
+  }
+
+  function famRow(item, favorites, currentLatin, currentCjk, previewed, withSamples) {
+    var row = makeFamRowShell(withSamples);
+    row.addEventListener("click", function (event) {
+      if (event.target.closest("button")) return;  // 星标/族名/设西文/设中日韩 各自处理
+      previewFamily(item.family);
+    });
+    fillFamRow(row, item, favorites, currentLatin, currentCjk, previewed, withSamples, false);
+    return row;
+  }
+
+  // ---- 字体库虚拟列表：只渲染视口附近的行，滚动复用节点，行高按内容测得后固定 ----
+  var famUserScrolled = false;  // 用户手动滚动过才在重渲染后恢复位置
+  var famScrollProgram = false;  // 程序恢复滚动时区分 scroll 事件
+  var famIgnoreScrollUntil = 0;   // 程序滚动后短暂忽略 scroll 事件
+  var famItems = [];              // 当前筛选/排序/搜索后的条目
+  var famPool = [];               // 已回收待复用的行节点
+  var famMetrics = { w: -1, cols: 0, colW: 0, rowH: 0, type: "" };
+  var famPendingRestore = null;   // 重构列表时要恢复的 scrollTop
+  var famWindowRaf = 0;
+  var FAM_BUFFER_ROWS = 2;        // 视口上下各多渲染几行
+
+  function famTrackEl() {
+    var listEl = el("famList");
+    var track = listEl.firstChild;
+    if (!track || track.className !== "fam-track") {
+      listEl.textContent = "";
+      track = node("div", "fam-track");
+      track.setAttribute("role", "presentation");
+      listEl.appendChild(track);
+    }
+    return track;
+  }
+
+  // 列宽下限与 .fam-list 的 minmax(min(100%, 20rem)) 对齐（按根字号折算 rem）
+  function famColMinPx() {
+    var fs = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    return (fs > 0 ? fs : 16) * 20;
+  }
+
+  // 用一条隐藏探针行实测当前宽度下的行高（同语言行结构一致，全列表复用）
+  function measureFamRowH(colW) {
+    var track = famTrackEl();
+    var probe = makeFamRowShell(true);
+    probe.style.cssText = "position:absolute;visibility:hidden;left:0;top:0;width:" + colW + "px";
+    fillFamRow(probe, famItems[0], latest.favorites || [], latest.family, latest.family_cjk,
+               false, true, true);
+    track.appendChild(probe);
+    var h = probe.getBoundingClientRect().height;
+    track.removeChild(probe);
+    return h;
+  }
+
+  function scheduleFamWindow() {
+    if (famWindowRaf) return;
+    famWindowRaf = requestAnimationFrame(function () {
+      famWindowRaf = 0;
+      renderFamWindow();
+    });
+  }
+
+  function makeVirtualFamRow() {
+    var row = makeFamRowShell(true);
+    row.addEventListener("click", function (event) {
+      if (event.target.closest("button")) return;
+      if (row.__fam) previewFamily(row.__fam);
+    });
+    return row;
+  }
+
+  function renderFamWindow() {
+    if (!latest) return;
+    var listEl = el("famList");
+    var track = famTrackEl();
+    var w = listEl.clientWidth;
+    if (w <= 0) return;  // 面板尚未布局，等 ResizeObserver 再来
+    var n = famItems.length;
+    var type = famLang === "latin" ? "latin" : "cjk";
+    // 宽度/类型变化，或上次在 0 结果时把行高缓存成了 0（n>0 仍为 0）时重测；
+    // 否则同语言从“0 结果”再搜到结果会一直按 0 行高渲染，列表空白。
+    if (w !== famMetrics.w || type !== famMetrics.type || (n > 0 && famMetrics.rowH <= 0)) {
+      var cols = Math.max(1, Math.floor(w / famColMinPx()));
+      var colW = w / cols;
+      var rowH = n ? measureFamRowH(colW) : 0;
+      famMetrics = { w: w, cols: cols, colW: colW, rowH: rowH, type: type };
+    }
+    var cols2 = famMetrics.cols;
+    var colW2 = famMetrics.colW;
+    var rowH2 = famMetrics.rowH;
+    var totalRows = rowH2 > 0 ? Math.ceil(n / cols2) : 0;
+    var totalH = totalRows * rowH2;
+    track.style.height = totalH + "px";
+    // 与 E 一致：用户滚动过才恢复原位置，否则回到顶部；超出新内容高度时钳到末尾
+    var st = famPendingRestore != null ? famPendingRestore : listEl.scrollTop;
+    famPendingRestore = null;
+    if (!famUserScrolled) st = 0;
+    var maxScroll = Math.max(0, totalH - listEl.clientHeight);
+    if (st > maxScroll) st = maxScroll;
+    if (st < 0) st = 0;
+    if (Math.abs(listEl.scrollTop - st) > 0.5) {
+      famScrollProgram = true;
+      famIgnoreScrollUntil = performance.now() + 120;
+      listEl.scrollTop = st;
+      famScrollProgram = false;
+    }
+    if (rowH2 <= 0) {
+      renderFamRange(0, 0, cols2, colW2, rowH2);
+      return;
+    }
+    var firstRow = Math.floor(listEl.scrollTop / rowH2);
+    var visRows = Math.ceil(listEl.clientHeight / rowH2) + 1;
+    var startRow = Math.max(0, firstRow - FAM_BUFFER_ROWS);
+    var endRow = Math.min(totalRows, firstRow + visRows + FAM_BUFFER_ROWS);
+    renderFamRange(startRow * cols2, Math.min(n, endRow * cols2), cols2, colW2, rowH2);
+  }
+
+  // 渲染 [start, end) 区间：保留仍在视口内的行节点，只新建/回收边界行
+  function renderFamRange(start, end, cols, colW, rowH) {
+    var track = famTrackEl();
+    var favorites = latest.favorites || [];
+    var marked = pvPick || latest.family;
+    var sig = JSON.stringify(favorites) + "|" + latest.family + "|" + latest.family_cjk +
+      "|" + (latest.cjk_split ? 1 : 0);
+    var keep = {};
+    for (var i = start; i < end; i++) keep[famItems[i].family] = true;
+    for (var fam in famRowMap) {
+      if (!Object.prototype.hasOwnProperty.call(famRowMap, fam) || keep[fam]) continue;
+      var gone = famRowMap[fam];
+      if (gone.parentNode) gone.parentNode.removeChild(gone);
+      if (sampleRows[fam]) sampleRows[fam] = [];
+      gone.__fam = null;
+      gone.__sig = null;
+      gone.__prev = null;
+      famPool.push(gone);
+      delete famRowMap[fam];
+    }
+    for (var j = start; j < end; j++) {
+      var item = famItems[j];
+      var row = famRowMap[item.family];
+      if (!row) {
+        row = famPool.pop() || makeVirtualFamRow();
+        fillFamRow(row, item, favorites, latest.family, latest.family_cjk,
+                   item.family === marked, true, false);
+        row.__sig = sig;
+        famRowMap[item.family] = row;
+      } else if (row.__sig !== sig) {
+        fillFamRow(row, item, favorites, latest.family, latest.family_cjk,
+                   item.family === marked, true, false);
+        row.__sig = sig;
+      }
+      var wantPrev = item.family === marked;
+      if (row.__prev !== wantPrev) {
+        row.classList.toggle("previewed", wantPrev);
+        row.__prev = wantPrev;
+      }
+      row.style.position = "absolute";
+      row.style.left = ((j % cols) * colW) + "px";
+      row.style.top = (Math.floor(j / cols) * rowH) + "px";
+      row.style.width = colW + "px";
+      row.style.height = rowH + "px";
+      if (row.parentNode !== track) track.appendChild(row);
+    }
+  }
+
+  function renderFamList() {
+    if (!latest) return;
+    var listEl = el("famList");
+    var families = sortFamilies(latest.families || []).filter(function (item) {
+      return primaryLangOf(item) === famLang;
+    });
+    var q = el("search").value.trim();
+    famItems = [];
+    for (var i = 0; i < families.length; i++) {
+      if (q && !famHit(families[i], q)) continue;
+      famItems.push(families[i]);
+    }
+    el("famCount").textContent = q
+      ? "找到 " + famItems.length + " 个 / 共 " + families.length + " 个"
+      : families.length + " 个字体族";
+    famPendingRestore = famUserScrolled ? listEl.scrollTop : 0;
+    scheduleFamWindow();
+  }
+
+  // ---- 预览卡：get_preview_font → FontFace 加载样张（URL 相对路径拼 origin）----
+  // 预览不走 post()：RPC 预期失败（无样张字形等）照面板口径优雅回退显示，
+  // 红字错误条只留给路由层 / HTTP 层故障；成功回包也带最新状态矩阵，一并重渲染
+  // （renderAll → renderPreview 会因 pvKey 命中直接返回，不重复加载）。
+
+  function loadFace(cssName, url, mime, weight) {
+    var abs = absUrl(url);
+    if (!abs) return Promise.reject(new Error("样张 URL 无效"));
+    var fmt = MIME_FORMAT[mime] || "truetype";
+    var face = new FontFace(cssName, "url(" + abs + ") format('" + fmt + "')", { weight: String(weight) });
+    return face.load().then(function (loaded) {
+      document.fonts.add(loaded);
+      return true;
+    });
+  }
+
+  // 每个 family 一个独立 FontFace 族名：点选切换时不会互相覆盖
+  function faceNameOf(family) {
+    if (!pvFaceNames[family]) {
+      pvFaceSeq += 1;
+      pvFaceNames[family] = PV_FAMILY + pvFaceSeq;
+    }
+    return pvFaceNames[family];
+  }
+
+  function pvSetFaces(on, cssName) {
+    ["pvLine400", "pvLine700", "pvLinesJa", "pvLinesKo"].forEach(function (id) {
+      el(id).style.fontFamily = on ? "'" + cssName + "', var(--font-ui)" : "";
+    });
+  }
+
+  function pvSamples() {
+    el("pvLine400").textContent = SAMPLE_EN;
+    el("pvLine700").textContent = SAMPLE_ZH;
+    el("pvLinesJa").textContent = SAMPLE_JA;
+    el("pvLinesKo").textContent = SAMPLE_KO;
+  }
+
+  function renderPreview(data) {
+    // 点选字体优先，否则跟随当前注入（首次进入默认展示注入字体）
+    var family = pvPick || data.family;
+    var pvFamily = el("pvFamily");
+    pvFamily.textContent = "";
+    if (!family) {
+      pvKey = null;
+      pvSetFaces(false);
+      pvSamples();
+      el("pvState").textContent = (data.cjk_split ? "未选择西文字体" : "未选择全局字体") +
+        "，样张用系统字体显示。";
+      el("pvProgress").hidden = true;
+      return;
+    }
+    var pickNote = (pvPick && pvPick !== data.family) ? "正在预览：" + family + "（尚未应用）" : "";
+    pvFamily.textContent = pickNote;
+    if (pvKey === family) return;  // 该字体的样张已就绪/在途
+    pvKey = family;
+    var cssName = faceNameOf(family);
+    el("pvState").textContent = "样张准备中…";
+    el("pvProgress").hidden = false;
+    fetch(api("preview_font"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ family: family })
+    }).then(function (res) {
+      return res.text().then(function (txt) { return { status: res.status, txt: txt }; });
+    }).then(function (r) {
+      if (pvKey !== family) return;  // 期间已切换到别的字体，丢弃过期回包
+      var data2 = null;
+      try { data2 = JSON.parse(r.txt); } catch (e) { /* 非 JSON 响应 */ }
+      if (!data2) {
+        pvSetFaces(false);
+        pvSamples();
+        el("pvState").textContent = "样张加载失败，暂用系统字体显示。";
+        el("pvProgress").hidden = true;
+        return;
+      }
+      renderAll(data2);  // 回包带最新状态矩阵，一并重渲染（pvKey 命中不再进入加载）
+      if (data2.url) {
+        el("pvState").textContent = "样张字体加载中…";
+        var jobs = [];
+        function addFace(url, mime, weight) {
+          var key = family + "|" + weight;
+          if (pvFaceDone[key]) return;
+          jobs.push(loadFace(cssName, url, mime, weight).then(function () {
+            pvFaceDone[key] = true;
+          }).catch(function () { /* 单字重失败不影响其它面 */ }));
+        }
+        var cardFaces = (Array.isArray(data2.faces) && data2.faces.length)
+          ? data2.faces
+          : [{ weight: 400, url: data2.url, mime: data2.mime }].concat(
+              data2.bold_url ? [{ weight: 700, url: data2.bold_url, mime: data2.bold_mime }] : []);
+        cardFaces.forEach(function (f) { addFace(f.url, f.mime, f.weight); });
+        Promise.all(jobs).then(function () {
+          if (pvKey !== family) return;
+          pvSetFaces(true, cssName);
+          pvSamples();
+          el("pvState").textContent = "样张已就绪。";
+        }).catch(function (e) {
+          if (pvKey !== family) return;
+          pvSetFaces(false);
+          pvSamples();
+          el("pvState").textContent = "样张字体加载失败，用回退字体显示。";
+        });
+      } else {
+        // RPC 预期失败（无样张字形 / 非系统字体等）：照面板口径优雅回退，不进错误条
+        pvSetFaces(false);
+        pvSamples();
+        el("pvState").textContent = "该字体不含样张字符或准备失败，用回退字体显示。";
+      }
+    }).catch(function (e) {
+      if (pvKey !== family) return;
+      pvSetFaces(false);
+      pvSamples();
+      el("pvState").textContent = "样张加载失败，暂用系统字体显示。";
+      setErr("样张加载失败，请稍后重试。");
+    }).then(function () {
+      if (pvKey === family) el("pvProgress").hidden = true;
+    });
+  }
+
+  // ---- 控件接线 ----------------------------------------------------------- //
+
+  el("env").textContent = /Valve Steam Client|Steam/i.test(navigator.userAgent)
+    ? "运行环境：Steam 内置浏览器"
+    : "运行环境：浏览器";
+
+  el("search").addEventListener("input", function () { renderFamList(); });
+  el("famSort").addEventListener("change", function () {
+    famSort = this.value === "time" ? "time" : "name";
+    renderFamList();
+  });
+  el("famList").addEventListener("scroll", function () {
+    if (!famScrollProgram && performance.now() >= famIgnoreScrollUntil) famUserScrolled = true;
+    scheduleFamWindow();
+  });
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(function () {
+      var w = el("famList").clientWidth;
+      if (w !== famMetrics.w) famMetrics.w = -1;  // 宽度变了：重测列数与行高
+      scheduleFamWindow();
+    }).observe(el("famList"));
+  }
+  var langBtns = document.querySelectorAll("#famLang .langpill");
+  Array.prototype.forEach.call(langBtns, function (btn) {
+    btn.addEventListener("click", function () {
+      famLang = this.getAttribute("data-lang") || "latin";
+      Array.prototype.forEach.call(langBtns, function (b) {
+        b.classList.toggle("is-active", b === btn);
+      });
+      renderFamList();
+    });
+  });
+  el("clearHistory").addEventListener("click", function () {
+    post("clear_history", {}, "已清空历史记录");
+  });
+
+  // ---- 按语言注入开关与档位（D6 返工：面板 set_split_options 全集，传参逐字对齐面板——
+  // cjk_split/synth_weight_none 传新布尔，preview_cache_mb 1-30 整数；
+  // 网页固定双行样张，不再读写 preview_level（旧 state 值忽略）。
+  // 值校验全靠 RPC 既有归一化，此处不预校验）----
+  el("ctlSplit").addEventListener("change", function () {
+    post("set_split_options", { cjk_split: this.checked },
+      this.checked ? "「按语言注入」已开启" : "「按语言注入」已关闭（两个槽位已清空）");
+  });
+  el("ctlSynth").addEventListener("change", function () {
+    post("set_split_options", { synth_weight_none: this.checked },
+      this.checked ? "已关闭合成加粗" : "已允许合成加粗");
+  });
+  // 预览缓存滑块（§2.5.4 同 face 缓存口径）：input 更新 aria-valuetext/output，change 才提交
+  el("ctlPvCache").addEventListener("input", function () {
+    syncPvSlider(Number(this.value));
+  });
+  el("ctlPvCache").addEventListener("change", function () {
+    var mb = Number(this.value);
+    post("set_split_options", { preview_cache_mb: mb }, "预览缓存上限已更新为 " + mb + " MB");
+  });
+
+  // face 缓存滑块（§2.5.4）：input 更新 aria-valuetext/output，change 才提交
+  function syncSlider(mb) {
+    el("faceCacheOut").textContent = mb + " MB";
+    el("faceCache").setAttribute("aria-valuetext", mb + " MB");
+  }
+  el("faceCache").addEventListener("input", function () {
+    syncSlider(Number(this.value));
+  });
+  el("faceCache").addEventListener("change", function () {
+    var mb = Number(this.value);
+    post("set_face_cache_mb", { value: mb }, "字体缓存上限已更新为 " + mb + " MB");
+  });
+
+  el("reapplyBtn").addEventListener("click", function () {
+    post("reapply", {}, "已重新注入当前字体");
+  });
+
+  // 「恢复默认」确认框：原生 dialog，Esc / 点外部等同取消
+  var resetDlg = el("resetDlg");
+  function openResetDialog() {
+    if (busy || resetDlg.open) return;
+    resetDlg.showModal();
+  }
+  resetDlg.addEventListener("click", function (e) {
+    if (e.target === resetDlg) resetDlg.close();  // closedby="any" 的兜底
+  });
+  el("resetCancel").addEventListener("click", function () { resetDlg.close(); });
+  el("resetConfirm").addEventListener("click", function () {
+    resetDlg.close();
+    post("reset_font", {}, "已恢复 Steam 默认字体，当前字体已移除");
+  });
+  el("resetBtn").addEventListener("click", openResetDialog);
+
+  // ---- 主题按钮：点击持久化；radiogroup 支持方向键 ----
+  var tBtns = themeButtons();
+  for (var ti = 0; ti < tBtns.length; ti++) {
+    (function (btn) {
+      btn.addEventListener("click", function () {
+        applyTheme(btn.getAttribute("data-theme-choice"), true);
+      });
+    })(tBtns[ti]);
+  }
+  document.querySelector(".theme").addEventListener("keydown", function (e) {
+    var key = e.key;
+    if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
+    var btns = themeButtons();
+    var idx = btns.indexOf(document.activeElement);
+    if (idx < 0) return;
+    e.preventDefault();
+    if (key === "Home") idx = 0;
+    else if (key === "End") idx = btns.length - 1;
+    else idx = (idx + (key === "ArrowRight" ? 1 : -1) + btns.length) % btns.length;
+    btns[idx].focus();
+    applyTheme(btns[idx].getAttribute("data-theme-choice"), true);
+  });
+
+  // ---- 初始加载：状态接口失败时保留错误提示 ----
+  fetch(api("state")).then(function (res) {
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return res.json();
+  }).then(function (data) {
+    renderAll(data);
+  }).catch(function (e) {
+    setErr("状态读取失败，请稍后刷新。");
+  });
+})();
+</script>
+</body>
+</html>
+"""

@@ -12,16 +12,55 @@ from .util import (_KeyedError, _elapsed_ms, _recent_log, _require_fonttools_if_
                    _fonttools_refresh, log)
 from .fonts import _fallback_families, _family_map, _pick_faces, list_families
 from .state import (_clean_favorites, _expand_level_of, _face_cache_mb_of,
-                    _heal_stamp, _inject_status, _norm_face_cache_mb, _norm_expand,
-                    _norm_level, _norm_preview_cache_mb, _preview_cache_mb_of,
-                    _preview_level_of, _push_history, _read_state_with_actions, read_state,
-                    write_state)
+                    _heal_stamp, _inject_status, _norm_face_cache_mb,
+                    _norm_expand, _norm_level, _norm_preview_cache_mb,
+                    _preview_cache_mb_of, _preview_level_of, _push_history,
+                    _read_state_with_actions, read_state, write_state)
 from .cache import (_NoSampleGlyphs, _ensure_font_file, _ensure_latin_file, _is_cache_file,
-                    _prepare_preview_face, _prune_font_cache, _prune_preview_cache,
-                    _protected_cache_files)
-from .cef import (FontServer, _cef_fetch, _cef_port_hint, _cef_titles, _remove_css,
-                  _replace_css, _scan_uid, _style_exists)
+                    _prepare_preview_face, _prepare_preview_faces, _prune_font_cache,
+                    _prune_preview_cache, _protected_cache_files)
+from .cef import (DESKTOP_CONFIG_TOKEN_KEY, FontServer, _cef_fetch, _cef_port_hint,
+                  _cef_titles, _remove_css, _replace_css, _scan_uid, _style_exists)
+from .editor import config_url
 
+
+# --------------------------------------------------------------------------- #
+# 常驻错误（后端持久化，供面板 get_font_state 带回）
+# --------------------------------------------------------------------------- #
+
+def _set_last_error(exc, family=None, font_file=None):
+    """把一次失败归一化后写进 state.last_error，供前端常驻显示。
+
+    - _KeyedError：原样带出 key/args（冷启动探测缺失走这条）。
+    - 通用 fontTools 缺失：helper 子进程报的 No module named 'fontTools' 等，
+      归一到 err.fonttoolsMissing，避免运行中热删 fontTools 时 _FT_CACHE
+      还是旧快照、_require_fonttools_if_needed 放行后漏掉常驻提示。
+    - 其它：不带 key，前端回退显示 message。
+    """
+    message = str(exc)
+    lowered = message.lower()
+    if isinstance(exc, _KeyedError):
+        key, args = exc.key, list(exc.args_)
+    elif ("fonttools 不可用" in lowered or
+          "no module named 'fonttools'" in lowered or
+          "modulenotfounderror" in lowered):
+        key = "err.fonttoolsMissing"
+        args = [font_file or family or ""]
+    else:
+        key, args = None, []
+    state = read_state()
+    state["last_error"] = {
+        "key": key, "args": args, "message": message, "at": time.time(),
+    }
+    write_state(state)
+
+
+def _clear_last_error():
+    """清除常驻错误；没有则什么都不做。"""
+    state = read_state()
+    if "last_error" in state:
+        state.pop("last_error", None)
+        write_state(state)
 
 
 # --------------------------------------------------------------------------- #
@@ -49,11 +88,30 @@ class Plugin:
         self._toast_task = None  # notificationtoasts_* 弹窗 CEF 事件监听任务
         self._toasts = {}  # toast tab 名 -> css_id（弹窗注入记账）
         self._toast_ids = {}  # CEF targetId -> toast tab 名（destroyed 事件反查用）
+        self._loop = None  # 插件事件循环（_main 捕获），线程桥目标；__init__ 时还没有循环
 
     # ---- 生命周期 ----
 
+    def _bridge_call(self, coro):
+        """FontServer 线程 → 插件事件循环桥（D5）：run_coroutine_threadsafe。
+        循环未捕获（_main 未跑）或已关闭返回 None——写路由调用方据此收敛成 503，
+        绝不兜底直调写路由；只做调度，绝不在 FontServer 线程里直接碰 asyncio 对象。"""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return None
+        return asyncio.run_coroutine_threadsafe(coro, loop)
+
     async def _main(self):
         plugin = _bind(self)
+        # 桌面编辑器布线（D1/D5）：常驻启动 FontServer（固定端口优先、持久 token，
+        # URL 跨重启稳定可收藏），并把插件实例与本事件循环挂上线程桥——/config
+        # 写路由经 _bridge_call 调度回本循环，不跨线程直接碰任何 asyncio 对象
+        # （pre.3 L3534 同款）。start 幂等，register 自起保险丝保留。
+        # 注意：Decky 3.3.1 可能把类本身当 self 传进来，一律走 _bind 后的实例。
+        plugin._server._plugin = plugin  # 桌面编辑器 /config API 反查插件实例（与既有 RPC 同核）
+        plugin._server._bridge = plugin._bridge_call
+        plugin._loop = asyncio.get_running_loop()
+        plugin._server.start()
         state, actions = _read_state_with_actions()
         family = state.get("family")
         # 迁移：local() 已弃用。老 state 里存 local / 缺 mode / 存了无效值，一律纠正成
@@ -150,7 +208,7 @@ class Plugin:
                 f"累计 ok={_ok}/fail={_fail} {note}".rstrip())
 
         try:
-            pairs = await asyncio.to_thread(_prepare_preview_face, family)
+            faces = await asyncio.to_thread(_prepare_preview_faces, family)
         except _NoSampleGlyphs:
             # 预期失败（如 Noto Music 等专用符号字体）：计入 fail 但注明非故障，
             # 前端按 error_key 直接永久回退，不进重试通道
@@ -161,26 +219,32 @@ class Plugin:
             log(f"预览字体准备失败 {family!r}: {exc}")
             _stat(False, "prepare-exc")
             return {"ok": False, "error": str(exc)}
-        if not pairs:
+        if not faces:
             _stat(False, "no-family")
             return {"ok": False, "error": f"系统里没有字体 {family}", "error_key": "err.noFamily", "error_args": [family]}
-        pair400, pair700 = pairs
-        path, mime = pair400
-        try:
-            url = plugin._server.register(path, mime)
-        except Exception as exc:
-            _stat(False, "register-exc")
-            return {"ok": False, "error": str(exc)}
-        # 纯增量：家族有独立 Bold face 时多注册一条 700 URL；既有字段名与语义不变。
-        # bold 注册失败只降级（粗样张显示 400），不影响 400 已注册的常规样张。
-        result = {"ok": True, "url": url, "mime": mime}
-        if pair700:
+        # 按真实字重逐条注册（400/500/600/700/…），前端用同一族名挂多条 @font-face，
+        # 600 请求才能按 CSS 规则挑到最接近的真面，而不是永远落到唯一 400 上。
+        registered = []
+        for weight, pair in faces:
+            path, mime = pair
             try:
-                bold_path, bold_mime = pair700
-                result["bold_url"] = plugin._server.register(bold_path, bold_mime)
-                result["bold_mime"] = bold_mime
+                url = plugin._server.register(path, mime)
             except Exception as exc:
-                log(f"预览 bold 注册失败 {family!r}: {exc}，粗样张降级为 400")
+                log(f"预览字重 {weight} 注册失败 {family!r}: {exc}，跳过该字重")
+                continue
+            registered.append({"weight": weight, "url": url, "mime": mime})
+        if not registered:
+            _stat(False, "register-exc")
+            return {"ok": False, "error": f"字体 {family} 预览注册失败"}
+        base = min(registered, key=lambda f: abs(f["weight"] - 400))
+        result = {"ok": True, "url": base["url"], "mime": base["mime"], "faces": registered}
+        # 兼容旧字段：bold_url 取 ≥600 中最接近 700 的真面（无则不带）。
+        bold_pool = [f for f in registered if f["weight"] >= 600]
+        if bold_pool:
+            bold = min(bold_pool, key=lambda f: abs(f["weight"] - 700))
+            if bold is not base:
+                result["bold_url"] = bold["url"]
+                result["bold_mime"] = bold["mime"]
         _stat(True, "ok")
         return result
 
@@ -303,6 +367,7 @@ class Plugin:
             # 不停字体服务，重开开关选字时 register 会按需自起）
             removed = await plugin._teardown_all()
             log(f"按语言注入已关闭：西文/中日韩槽位已清空，注入已拆除（{removed} 处）")
+            _clear_last_error()
             return plugin._payload()
         state_now = read_state()
         family = plugin._family or state_now.get("family")
@@ -333,7 +398,9 @@ class Plugin:
         state.pop("inject_failed_at", None)
         state.pop("heal_at", None)
         write_state(state)
-        plugin._server.stop()
+        _clear_last_error()
+        # 1.4.33 D1：不再停字体服务（桌面编辑器常驻，URL/注册表跨重置保留；
+        # 旧注册表条目无害——sha1 名、CSS 无引用后无人 fetch）。仅 _unload 保留 stop。
         payload = plugin._payload()
         payload["removed"] = removed
         return payload
@@ -372,6 +439,28 @@ class Plugin:
         if not plugin._family and not read_state().get("family_cjk"):
             return {"ok": False, "error": "当前没有选择字体", "error_key": "err.noSelection", **plugin._payload()}
         return await plugin._apply(plugin._family)
+
+    async def refresh_desktop_config(self):
+        """刷新桌面编辑器地址（面板「刷新链接」自救入口）：
+        ① 重掷 token 并落盘——旧收藏/已打开地址立即 403（引导回面板复制新地址）；
+        ② stop → start：重试固定端口 21890（仅被占才回落随机）；
+        ③ 重启清空资产表后，若有在用字体则重注入一次，重注册资产并修复 CSS 内
+           旧 token 的字体 URL（期间字体短暂回退，随后自愈）。
+        返回最新 payload（config_url 随新 token / 端口更新）。"""
+        plugin = _bind(self)
+        state = read_state()
+        state.pop(DESKTOP_CONFIG_TOKEN_KEY, None)  # 先清持久 token，start() 重新生成并原子落盘
+        try:
+            write_state(state)
+        except Exception:
+            pass
+        plugin._server.stop()
+        plugin._server.start()
+        family = state.get("family")
+        if not family and not state.get("family_cjk"):
+            # 无任何槽位选择：没有已注入 CSS 可自愈，跳过重注入
+            return plugin._payload()
+        return await plugin._apply(family)
 
     async def on_ui_loaded(self):
         """前端模块加载时的空壳回调：只记日志，不做任何注入。"""
@@ -430,6 +519,8 @@ class Plugin:
             except Exception as exc:
                 log(f"准备字体 {family!r} 失败: {exc}")
                 self._mark_inject(False)
+                # 先持久化再取 payload，让本次回包就带上 last_error
+                _set_last_error(exc, family)
                 payload = self._payload()
                 payload.update({"ok": False, "error": str(exc)})
                 if isinstance(exc, _KeyedError):
@@ -451,6 +542,8 @@ class Plugin:
             self._dead_tabs.clear()
             self._dyn_task = asyncio.create_task(self._inject_dynamic_all())
             log(f"[耗时] 应用字体 {family!r} 合计（不含动态 uid 注入）: {_elapsed_ms(t_all)} ms")
+            # 成功即在 _mark_inject 之后清常驻错误，避免被回写覆盖
+            _clear_last_error()
             return self._payload()
 
     def _mark_inject(self, ok, source="user"):
@@ -984,6 +1077,8 @@ class Plugin:
         await plugin._start_inject_window(value)
         return {"ok": True, "mode": value}
 
+    # ---- 桌面编辑器（1.4.33 D2）----
+
     async def _start_inject_window(self, mode=None):
         """取消旧窗口，按当前模式开一个新的有界注入窗口。
 
@@ -1149,6 +1244,9 @@ class Plugin:
             "has_css": bool(self._css),
             "targets": targets,
             "server": {"running": self._server.running, "port": self._server.port},
+            # 桌面编辑器（D8）：本机编辑器地址（面板展示 + 点击复制，仅 127.0.0.1）。
+            # 键新增只增不改，旧前端无感。
+            "config_url": config_url(self._server),
             "woff2_ok": bool(_FT_CACHE.get("brotli_ok", False)),
             "fallback": self._detail.get("fallback", []),
             "zh": self._detail.get("zh"),
@@ -1169,6 +1267,8 @@ class Plugin:
             "favorites": favorites,
             "history": list(state.get("history") or []),
             "cef": cef,
+            # 后端持久化的常驻错误（与瞬时 error/error_key 通道分开，互不污染）
+            "last_error": state.get("last_error"),
         }
 
 

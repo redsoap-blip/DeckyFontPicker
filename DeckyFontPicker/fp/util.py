@@ -176,17 +176,9 @@ def _require_fonttools_if_needed(faces, subset_needed=False):
     if reason == "subset":
         raise _KeyedError(
             "err.fonttoolsSubset", [name],
-            message=(
-                f"分槽注入的西文剔字需要 fontTools，当前 Python（{_system_python()}）里没有。\n"
-                f"- 本次选的 {name} 需要剔除自带的 CJK/PUA 字形后再注入\n"
-                "- 换带 fontTools 的完整版，或关闭「按语言注入」后重试\n"
-            ),
+            message=f"缺少 python-fonttools 依赖，请安装后重试（{name}）",
         )
     raise _KeyedError(
         "err.fonttoolsMissing", [name],
-        message=(
-            f"抽取嵌入需要 fontTools，当前 Python（{_system_python()}）里没有。\n"
-            f"- 本次选的 {name} 是 .ttc/.otc 集合，必须先抽出单个 face\n"
-            "- 换带 fontTools 的完整版，或改选 .ttf/.otf 单文件字体后重试\n"
-        ),
+        message=f"缺少 python-fonttools 依赖，请安装后重试（{name}）",
     )

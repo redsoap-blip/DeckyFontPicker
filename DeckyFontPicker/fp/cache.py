@@ -11,7 +11,7 @@ LATIN_STRIP_RANGES_BASE, MIME_BY_EXT,
                      _PREVIEW_NO_GLYPH_FACES)
 from .util import (_cache_key, _elapsed_ms, _helper, _human_size, _run, _system_python,
                    _touch, log)
-from .fonts import _family_map, _parse_charset, _pick_faces, _strip_variant
+from .fonts import _face_score, _family_map, _parse_charset, _pick_faces, _strip_variant
 from .state import _face_cache_mb_of, _preview_cache_mb_of, read_state
 
 
@@ -364,76 +364,136 @@ def _face_has_sample_glyphs(face, family):
     return has
 
 
-def _prepare_preview_face(family):
-    """返回 ((path400, mime400), (path700, mime700) 或 None)：只含样张字符的极小子集。
+def _preview_upright_faces(entry):
+    """家族里可参与字重匹配的竖排 face：按 CSS 字重去重，每个字重取最合适的一个。"""
+    faces = entry["faces"]
+    zh_faces = [f for f in faces if f["zh"]]
+    pool = zh_faces or faces
+    upright = [f for f in pool
+               if "italic" not in (f.get("style") or "").lower()
+               and "oblique" not in (f.get("style") or "").lower()]
+    if upright:
+        pool = upright
+    by_weight = {}
+    for f in pool:
+        w = f["weight"]
+        prev = by_weight.get(w)
+        if prev is None or (_face_score(f), f["collection"]) < (_face_score(prev), prev["collection"]):
+            by_weight[w] = f
+    return sorted(by_weight.items())
 
-    前端通过 get_preview_font RPC 按需调用，只有真正滚进视口的预览行才会触发；
-    不像主注入那样抽整 face、也不会和缓存清理抢名额。子集失败时退回整 face
-    （慢但能显示），字体不存在返回 None。
-    常规样张用 regular face（400），粗体样张用 bold face（700）：粗体样张与
-    Steam 实际渲染一致（注入即按 face 注册多字重 @font-face）。家族没有独立
-    Bold face 时第二元为 None——粗样张按 CSS 合成禁用（synthesis:none）显示
-    400，同样与 Steam 实际一致。
+
+def _target_preview_weight(weights, target):
+    """按 CSS 字重匹配规则取该请求最可能命中的真实字重。
+
+    ≤500 优先向下取（400→300 而非 500），>500 优先向上取（600→700），
+    与浏览器 font-weight 匹配顺序一致；只用于挑出「400 / 600 / 700」三个目标面，
+    不把家族所有字重都抽一遍（面板预热是逐族进行的，全量会成倍放大）。
+    """
+    if target <= 500:
+        below = [w for w in weights if w <= target]
+        if below:
+            return max(below)
+        return min(weights)
+    above = [w for w in weights if w >= target]
+    if above:
+        return min(above)
+    return max(weights)
+
+
+def _subset_preview_face(face, family):
+    # 子集缓存键只取决于 face 文件+字符集，与注册 weight 无关；不同面文件/实例键天然不同，
+    # regular 既有键盐 #pv2 直接复用（旧缓存照常命中）。
+    key = hashlib.sha1(
+        (face["file"] + "#" + str(face["index"]) + "#pv2").encode("utf-8")
+    ).hexdigest()[:20]
+    d = _preview_cache_dir()
+    os.makedirs(d, exist_ok=True)
+    ttf = os.path.join(d, key + ".ttf")
+    woff2 = os.path.join(d, key + ".woff2")
+
+    if os.path.exists(woff2) and os.path.getsize(woff2) > 0:
+        return woff2, "font/woff2"
+    if not (os.path.exists(ttf) and os.path.getsize(ttf) > 0):
+        proc = _run(
+            [_system_python(), _helper(), "preview", face["file"], str(face["index"]), ttf,
+             # 保留字符 = 样张文本 + 族名：名字元素永远用自身字体渲染（字体名自成样张），
+             # 子集必须覆盖族名字符；族名通常十几个字符，产物仍是几 KB。
+             PREVIEW_SAMPLE_CHARS + family],
+            timeout=180,
+        )
+        if proc.returncode != 0 or not os.path.exists(ttf) or os.path.getsize(ttf) <= 0:
+            err = (proc.stderr or "").strip()[:200]
+            log(f"预览子集失败（{os.path.basename(face['file'])}#{face['index']}）: {err}，回退整 face")
+            return _ensure_font_file(face)
+
+    result = _woff2_or_ttf(ttf, woff2)
+    _prune_preview_cache()
+    return result
+
+
+def _prepare_preview_faces(family):
+    """返回 [(css_weight, (path, mime)), ...]：只含样张字符的极小子集，按真实字重升序。
+
+    为「400 / 600 / 700 三个请求挑最接近的真实面」准备候选：从家族竖排 face 里
+    按 CSS 匹配规则各取一个目标面（最多 3 条）。600 有真 SemiBold 时命中 600，
+    没有时按规则命中最近的真粗；不会把家族所有字重都抽一遍（面板预热逐族进行，
+    全量会成倍放大）。仍只对当前滚进视口的 family 调用，不预取其它字体。
     """
     entry = _family_map().get(family)
     if entry is None:
         return None
-    # 只取 [0]=regular 与 [2]=bold：UI 无 500 需求（600 请求按 CSS 规则匹配到 700 面）
-    faces = _pick_faces(entry, prefer_zh=True)
-    regular = faces[0]
-    if regular is None:
+    choices = _preview_upright_faces(entry)
+    if not choices:
         return None
+    weights = [w for w, _ in choices]
+    targets = {_target_preview_weight(weights, 400),
+               _target_preview_weight(weights, 600),
+               _target_preview_weight(weights, 700)}
+    choices = [(w, f) for w, f in choices if w in targets]
+    base_weight = _target_preview_weight(weights, 400)
+    base = dict(choices)[base_weight]
 
     # 无样张字形检查放在 woff2 缓存命中之前：1.4.23 遗留的空字形 woff2
     # （CEF 判定不可解析、FontFace.load() 报网络错误的那批）也永远不会再被返回。
-    if not _face_has_sample_glyphs(regular, family):
+    if not _face_has_sample_glyphs(base, family):
         log(f"预期失败：字体 {family!r} 不含样张字符（cmap 无样张码位），跳过子集与注册")
         raise _NoSampleGlyphs(family)
 
-    def _subset_one(face):
-        # 子集缓存键只取决于 face 文件+字符集，与注册 weight 无关；bold 是不同
-        # face 文件、键天然不同，regular 既有键盐 #pv2 直接复用（旧缓存照常命中）。
-        key = hashlib.sha1(
-            (face["file"] + "#" + str(face["index"]) + "#pv2").encode("utf-8")
-        ).hexdigest()[:20]
-        d = _preview_cache_dir()
-        os.makedirs(d, exist_ok=True)
-        ttf = os.path.join(d, key + ".ttf")
-        woff2 = os.path.join(d, key + ".woff2")
+    out = []
+    seen = set()
+    for weight, face in choices:
+        ident = (face["file"], face["index"])
+        if ident in seen:
+            continue
+        seen.add(ident)
+        if face is not base and not _face_has_sample_glyphs(face, family):
+            log(f"预期失败：字体 {family!r} 的字重 {weight} 面不含样张字符，跳过")
+            continue
+        try:
+            pair = _subset_preview_face(face, family)
+        except Exception as exc:
+            if face is base:
+                raise
+            log(f"预览子集失败（{os.path.basename(face['file'])}#{face['index']}）: {exc}，跳过该字重")
+            continue
+        out.append((weight, pair))
+    return out or None
 
-        if os.path.exists(woff2) and os.path.getsize(woff2) > 0:
-            return woff2, "font/woff2"
-        if not (os.path.exists(ttf) and os.path.getsize(ttf) > 0):
-            proc = _run(
-                [_system_python(), _helper(), "preview", face["file"], str(face["index"]), ttf,
-                 # 保留字符 = 样张文本 + 族名：名字元素永远用自身字体渲染（字体名自成样张），
-                 # 子集必须覆盖族名字符；族名通常十几个字符，产物仍是几 KB。
-                 PREVIEW_SAMPLE_CHARS + family],
-                timeout=180,
-            )
-            if proc.returncode != 0 or not os.path.exists(ttf) or os.path.getsize(ttf) <= 0:
-                err = (proc.stderr or "").strip()[:200]
-                log(f"预览子集失败（{os.path.basename(face['file'])}#{face['index']}）: {err}，回退整 face")
-                return _ensure_font_file(face)
 
-        result = _woff2_or_ttf(ttf, woff2)
-        _prune_preview_cache()
-        return result
-
-    pair400 = _subset_one(regular)
-
-    # Bold face 缺字形或子集失败：静默不带 700（防御，不 raise），粗样张走 400。
-    pair700 = None
-    bold = faces[2]
-    if bold is not None:
-        if _face_has_sample_glyphs(bold, family):
-            try:
-                pair700 = _subset_one(bold)
-            except Exception as exc:
-                log(f"预览 bold 子集失败（{os.path.basename(bold['file'])}#{bold['index']}）: {exc}，预览不带 700 字重")
-        else:
-            log(f"预期失败：字体 {family!r} 的 Bold face 不含样张字符，预览不带 700 字重")
-    return pair400, pair700
+def _prepare_preview_face(family):
+    """兼容旧调用：返回 (regular, bold) 两个 pair；bold 取 ≥600 中最接近 700 的真面。"""
+    faces = _prepare_preview_faces(family)
+    if not faces:
+        return None
+    by_weight = dict(faces)
+    base_weight = min(by_weight, key=lambda w: abs(w - 400))
+    bold_weight = None
+    bold_candidates = [w for w in by_weight if w >= 600]
+    if bold_candidates:
+        bold_weight = min(bold_candidates, key=lambda w: abs(w - 700))
+    bold = by_weight.get(bold_weight) if bold_weight is not None and bold_weight != base_weight else None
+    return by_weight[base_weight], bold
 
 
 def cache_files_for_state(state, families):

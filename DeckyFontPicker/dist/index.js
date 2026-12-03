@@ -178,14 +178,16 @@
             "injectNone": "尚未注入",
             "injectHeal": "自动注入 · {0}",
             "injectHealed": "自动注入 · {0}",
-            "reapply": "重新注入当前字体",
+            "reapply": "重新注入",
             "notSelected": "未选择",
             "expand": "展开",
             "collapse": "收起",
             "fontChinese": "含中文",
-            "fontNoChinese": "无中文，自动回退",
-            "boldYes": " · 有 Bold",
-            "boldNo": " · 无 Bold（合成加粗）",
+            "fontJa": "含日文",
+            "fontKo": "含韩文",
+            "fontNoCjk": "无中日韩字形，自动回退",
+            "boldYes": "有粗体",
+            "boldNo": "无粗体",
             "monoTag": " · 等宽",
             "favTag": " · ★已收藏",
             "inUse": " · 当前使用",
@@ -199,12 +201,12 @@
             "noResult": "没有匹配的字体（主名和别名都查过了）。",
             "loadMore": "加载更多",
             "loadMoreRemaining": "加载更多（还剩 {0} 款）",
-            "restoreDefault": "恢复 Steam 默认字体",
+            "restoreDefault": "恢复默认",
             "err.noFamily": "系统里没有字体 {0}",
             "err.noSelection": "当前没有选择字体",
             "err.noSlots": "没有选择西文字体，中日韩槽也为空",
-            "err.fonttoolsMissing": "抽取 {0} 需要 fontTools，当前 Python 没有安装",
-            "err.fonttoolsSubset": "西文剔字需要 fontTools（{0}），可关闭「按语言注入」",
+            "err.fonttoolsMissing": "缺少 python-fonttools 依赖，请安装后重试（{0}）",
+            "err.fonttoolsSubset": "缺少 python-fonttools 依赖，请安装后重试（{0}）",
             "err.noSampleGlyphs": "字体 {0} 不含样张字符，已使用回退字体",
             "err.badPage": "未知的注入目标页",
             "advanced": "高级",
@@ -214,22 +216,16 @@
             "previewCacheTitle": "预览缓存上限",
             "previewCacheNote": "预览子集的磁盘缓存上限（MB），默认 8MB，约可容纳 700 个以上字体预览。调大减少重复裁剪，调小更省磁盘。1–30MB。",
             "faceCacheMb": "face 缓存上限",
-            "faceCacheMbDesc": "主字体缓存占用的磁盘上限（MB），超出后按最近使用清理。64-1024MB，默认 256MB。",
             "copyLog": "复制日志",
             "history.empty": "暂无使用记录",
             "clearHistory": "清除历史字体记录",
             "historyCleared": "已清除历史记录",
             "splitMode": "按语言注入",
-            "splitNote": "开启后西文与中日韩分别选择字体",
             "subSynth": "禁用假加粗",
-            "subSynthNote": "没有粗体字重的字体不再合成加粗，中粗文字按常规字重显示。",
             "previewSamples": "字体预览样张",
-            "previewNote": "单行：紧凑的单行样张\n双行：常规与粗体两行样张\n低内存设备建议使用关闭或单行。",
             "levelOff": "关闭",
             "notchA": "单行",
             "notchB": "双行",
-            "previewExpand": "聚焦展开预览",
-            "previewExpandNote": "开启后聚焦字体行时展开四语言大样张（西 / 中 / 日 / 韩）。",
             "exLatin": "西",
             "exZh": "中",
             "exJa": "日",
@@ -243,7 +239,13 @@
             "menuCancel": "按 B 返回取消，不做任何更改",
             "descLatinStrip": "仅取其西文字形（自动剔除汉字）",
             "descLatinBackfill": "仅取西文字形；中文由完整版回填",
-            "descCjkNone": "该字体不含中文字形"
+            "descCjkNone": "该字体不含中文字形",
+            "desktopTitle": "桌面编辑器",
+            "desktopUrl": "编辑器地址：{0}",
+            "editorUrlUnavailable": "编辑器地址暂不可用，请稍后重试。",
+            "copiedUrl": "编辑器地址已复制",
+            "refreshDesktop": "刷新链接",
+            "refreshDesktopNote": "无特殊情况不需要刷新",
         },
         en: {
             "pluginTitle": "Font Picker",
@@ -283,14 +285,16 @@
             "injectNone": "Not injected yet",
             "injectHeal": "Auto injection · {0}",
             "injectHealed": "Auto injection · {0}",
-            "reapply": "Re-inject the current font",
+            "reapply": "Re-inject",
             "notSelected": "None selected",
             "expand": "Expand",
             "collapse": "Collapse",
             "fontChinese": "Chinese",
-            "fontNoChinese": "No Chinese, auto fallback",
-            "boldYes": " · Bold",
-            "boldNo": " · No bold (synthetic)",
+            "fontJa": "Japanese",
+            "fontKo": "Korean",
+            "fontNoCjk": "No CJK glyphs, auto fallback",
+            "boldYes": "Bold",
+            "boldNo": "No bold",
             "monoTag": " · Monospace",
             "favTag": " · ★Favorite",
             "inUse": " · In use",
@@ -304,12 +308,12 @@
             "noResult": "No matching fonts (searched both names and aliases).",
             "loadMore": "Load more",
             "loadMoreRemaining": "Load more ({0} left)",
-            "restoreDefault": "Restore Steam default font",
+            "restoreDefault": "Restore default",
             "err.noFamily": "Font not found on system: {0}",
             "err.noSelection": "No font selected",
             "err.noSlots": "No Latin or CJK font selected",
-            "err.fonttoolsMissing": "Extracting {0} requires fontTools, which is not installed",
-            "err.fonttoolsSubset": "Latin-slot stripping requires fontTools ({0}); you can turn off per-language injection",
+            "err.fonttoolsMissing": "Missing python-fonttools dependency; install it and retry ({0})",
+            "err.fonttoolsSubset": "Missing python-fonttools dependency; install it and retry ({0})",
             "err.noSampleGlyphs": "Font {0} has no sample glyphs; using fallback font.",
             "err.badPage": "Unknown injection target page",
             "advanced": "Advanced",
@@ -319,22 +323,16 @@
             "previewCacheTitle": "Preview cache limit",
             "previewCacheNote": "Disk cache limit for font preview subsets (MB). Default 8MB holds roughly 700+ previews. Larger = fewer re-subsets; smaller = less disk. 1-30MB.",
             "faceCacheMb": "Face cache limit",
-            "faceCacheMbDesc": "Disk cap for the extracted face cache (MB). Oldest-used faces are cleaned up first when exceeded. 64-1024MB, default 256MB.",
             "copyLog": "Copy log",
             "history.empty": "No history yet",
             "clearHistory": "Clear font history",
             "historyCleared": "History cleared",
             "splitMode": "Split by language",
-            "splitNote": "When on, Latin and CJK fonts are picked separately",
             "subSynth": "Disable synthetic bold",
-            "subSynthNote": "Fonts without a bold face are no longer emboldened synthetically; medium-weight text uses the regular weight.",
             "previewSamples": "Font preview samples",
-            "previewNote": "Compact: single-line sample\nDetailed: regular and bold samples\nLow-memory devices should use Off or Compact.",
             "levelOff": "Off",
             "notchA": "Compact",
             "notchB": "Detailed",
-            "previewExpand": "Focus-expand preview",
-            "previewExpandNote": "When enabled, focusing a font row expands the four-language sample (EN / ZH / JA / KO).",
             "exLatin": "EN",
             "exZh": "ZH",
             "exJa": "JA",
@@ -348,7 +346,13 @@
             "menuCancel": "Press B to go back and cancel without changing anything",
             "descLatinStrip": "Latin glyphs only (CJK characters stripped)",
             "descLatinBackfill": "Latin glyphs only; Chinese via full face",
-            "descCjkNone": "This font has no Chinese glyphs"
+            "descCjkNone": "This font has no Chinese glyphs",
+            "desktopTitle": "Desktop editor",
+            "desktopUrl": "Editor URL: {0}",
+            "editorUrlUnavailable": "Editor URL is unavailable right now. Try again later.",
+            "copiedUrl": "Editor URL copied",
+            "refreshDesktop": "Refresh link",
+            "refreshDesktopNote": "No need to refresh unless something is wrong",
         },
         ja: {
             "pluginTitle": "フォント選択ツール",
@@ -388,14 +392,16 @@
             "injectNone": "まだ適用していません",
             "injectHeal": "自動適用 · {0}",
             "injectHealed": "自動適用 · {0}",
-            "reapply": "現在のフォントを再適用",
+            "reapply": "再適用",
             "notSelected": "未選択",
             "expand": "展開",
             "collapse": "折りたたむ",
             "fontChinese": "中国語対応",
-            "fontNoChinese": "中国語なし（自動フォールバック）",
-            "boldYes": " · 太字あり",
-            "boldNo": " · 太字なし（合成太字）",
+            "fontJa": "日本語対応",
+            "fontKo": "韓国語対応",
+            "fontNoCjk": "中日韓字形なし（自動フォールバック）",
+            "boldYes": "太字あり",
+            "boldNo": "太字なし",
             "monoTag": " · 等幅",
             "favTag": " · ★お気に入り",
             "inUse": " · 使用中",
@@ -409,12 +415,12 @@
             "noResult": "一致するフォントがありません（ファミリー名と別名の両方を検索しました）。",
             "loadMore": "さらに読み込む",
             "loadMoreRemaining": "さらに読み込む（残り {0} 件）",
-            "restoreDefault": "Steam の既定フォントに戻す",
+            "restoreDefault": "既定に戻す",
             "err.noFamily": "システムにフォント {0} がありません",
             "err.noSelection": "フォントが選択されていません",
             "err.noSlots": "欧文・中日韓のフォントがいずれも選択されていません",
-            "err.fonttoolsMissing": "{0} の抽出には fontTools が必要ですが、インストールされていません",
-            "err.fonttoolsSubset": "西文スロットの削字には fontTools が必要です（{0}）。「言語別注入」をオフにできます",
+            "err.fonttoolsMissing": "python-fonttools の依存関係がありません。インストールして再試行してください（{0}）",
+            "err.fonttoolsSubset": "python-fonttools の依存関係がありません。インストールして再試行してください（{0}）",
             "err.noSampleGlyphs": "フォント {0} にサンプル文字の字形がなく、代替フォントで表示します",
             "err.badPage": "不明な注入対象ページ",
             "advanced": "詳細設定",
@@ -424,22 +430,16 @@
             "previewCacheTitle": "プレビューキャッシュ上限",
             "previewCacheNote": "プレビュー用サブセットのディスクキャッシュ上限（MB）。既定 8MB で 700 個以上のプレビューを保持。大きくすると再サブセットが減り、小さくするとディスクを節約。1–30MB。",
             "faceCacheMb": "face キャッシュ上限",
-            "faceCacheMbDesc": "抽出済み face のキャッシュが使うディスク上限（MB）。上限を超えると最近使用の古いものから削除。64-1024MB、既定 256MB。",
             "copyLog": "ログをコピー",
             "history.empty": "記録はまだありません",
             "clearHistory": "フォント履歴を消去",
             "historyCleared": "履歴を消去しました",
             "splitMode": "言語別に適用",
-            "splitNote": "オンにすると欧文と日中韓を別々に選べます",
             "subSynth": "疑似太字を無効化",
-            "subSynthNote": "太字ウェイトを持たないフォントは合成太字されず、中太の文字は標準ウェイトで表示されます。",
             "previewSamples": "フォントプレビュー",
-            "previewNote": "コンパクト：1 行のサンプル\n詳細：通常と太字のサンプル\nメモリの少ない環境ではオフかコンパクトを推奨します。",
             "levelOff": "オフ",
             "notchA": "コンパクト",
             "notchB": "詳細",
-            "previewExpand": "フォーカス展開プレビュー",
-            "previewExpandNote": "オンにすると、フォント行にフォーカスしたときに 4 言語（英 / 中 / 日 / 韓）の大きなサンプルを展開表示します。",
             "exLatin": "英",
             "exZh": "中",
             "exJa": "日",
@@ -453,7 +453,13 @@
             "menuCancel": "B で戻ってキャンセル。変更は行われません",
             "descLatinStrip": "欧文字形のみ使用（漢字は自動的に除外）",
             "descLatinBackfill": "欧文字形のみ；中国語は完全版で代替",
-            "descCjkNone": "このフォントには中国語字形がありません"
+            "descCjkNone": "このフォントには中国語字形がありません",
+            "desktopTitle": "デスクトップエディター",
+            "desktopUrl": "エディターのアドレス：{0}",
+            "editorUrlUnavailable": "エディターのアドレスを取得できません。しばらくしてから再試行してください。",
+            "copiedUrl": "エディターのアドレスをコピーしました",
+            "refreshDesktop": "リンクを更新",
+            "refreshDesktopNote": "特別な事情がなければ更新は不要です",
         },
         ko: {
             "pluginTitle": "글꼴 선택기",
@@ -493,14 +499,16 @@
             "injectNone": "아직 적용 안 됨",
             "injectHeal": "자동 적용 · {0}",
             "injectHealed": "자동 적용 · {0}",
-            "reapply": "현재 글꼴 다시 적용",
+            "reapply": "다시 적용",
             "notSelected": "선택 안 됨",
             "expand": "펼치기",
             "collapse": "접기",
             "fontChinese": "중국어 지원",
-            "fontNoChinese": "중국어 없음, 자동 대체",
-            "boldYes": " · Bold 있음",
-            "boldNo": " · Bold 없음 (합성 굵게)",
+            "fontJa": "일본어 지원",
+            "fontKo": "한국어 지원",
+            "fontNoCjk": "중일한 글리프 없음, 자동 대체",
+            "boldYes": "Bold 있음",
+            "boldNo": "Bold 없음",
             "monoTag": " · 고정폭",
             "favTag": " · ★즐겨찾기",
             "inUse": " · 사용 중",
@@ -514,12 +522,12 @@
             "noResult": "일치하는 글꼴이 없습니다 (이름과 별칭 모두 검색함).",
             "loadMore": "더 불러오기",
             "loadMoreRemaining": "더 불러오기 ({0}개 남음)",
-            "restoreDefault": "Steam 기본 글꼴로 복원",
+            "restoreDefault": "기본값 복원",
             "err.noFamily": "시스템에 글꼴 {0}이(가) 없습니다",
             "err.noSelection": "선택된 글꼴이 없습니다",
             "err.noSlots": "라틴 또는 CJK 글꼴이 선택되지 않았습니다",
-            "err.fonttoolsMissing": "{0} 추출에 fontTools가 필요하지만 설치되어 있지 않습니다",
-            "err.fonttoolsSubset": "라틴 슬롯 정리에 fontTools가 필요합니다 ({0}). 언어별 주입을 끌 수 있습니다",
+            "err.fonttoolsMissing": "python-fonttools 종속성이 없습니다. 설치한 후 다시 시도하세요 ({0})",
+            "err.fonttoolsSubset": "python-fonttools 종속성이 없습니다. 설치한 후 다시 시도하세요 ({0})",
             "err.noSampleGlyphs": "글꼴 {0}에 샘플 문자가 없어 대체 글꼴로 표시합니다",
             "err.badPage": "알 수 없는 주입 대상 페이지",
             "advanced": "고급",
@@ -529,22 +537,16 @@
             "previewCacheTitle": "미리보기 캐시 상한",
             "previewCacheNote": "미리보기 서브셋의 디스크 캐시 상한(MB). 기본 8MB는 700개 이상의 미리보기를 담을 수 있습니다. 크게 하면 재생성이 줄고, 작게 하면 디스크를 절약합니다. 1–30MB.",
             "faceCacheMb": "face 캐시 상한",
-            "faceCacheMbDesc": "추출된 face 캐시가 쓰는 디스크 상한(MB). 상한을 넘으면 최근 사용 순으로 정리합니다. 64-1024MB, 기본 256MB.",
             "copyLog": "로그 복사",
             "history.empty": "기록이 아직 없습니다",
             "clearHistory": "폰트 기록 지우기",
             "historyCleared": "기록을 지웠습니다",
             "splitMode": "언어별 적용",
-            "splitNote": "켜면 라틴 문자와 CJK를 각각 선택합니다",
             "subSynth": "가짜 굵게 사용 안 함",
-            "subSynthNote": "굵은 자획이 없는 글꼴은 합성 굵게 처리되지 않으며, 중간 굵기 글자는 일반 굵기로 표시됩니다.",
             "previewSamples": "글꼴 미리보기",
-            "previewNote": "컴팩트: 한 줄 샘플\n상세: 일반과 굵게 샘플\n메모리가 적은 기기에서는 끄기 또는 컴팩트를 권장합니다.",
             "levelOff": "끄기",
             "notchA": "컴팩트",
             "notchB": "상세",
-            "previewExpand": "포커스 확장 미리보기",
-            "previewExpandNote": "켜면 글꼴 행에 포커스할 때 4개 언어(영 / 중 / 일 / 한)의 큰 샘플이 펼쳐집니다.",
             "exLatin": "영",
             "exZh": "중",
             "exJa": "일",
@@ -558,7 +560,13 @@
             "menuCancel": "B로 돌아가 취소하며 변경 사항은 없습니다",
             "descLatinStrip": "라틴 글리프만 사용 (한자 자동 제거)",
             "descLatinBackfill": "라틴만 사용; 중국어는 전체 버전 사용",
-            "descCjkNone": "이 글꼴에는 중국어 글리프가 없습니다"
+            "descCjkNone": "이 글꼴에는 중국어 글리프가 없습니다",
+            "desktopTitle": "데스크톱 에디터",
+            "desktopUrl": "에디터 주소: {0}",
+            "editorUrlUnavailable": "에디터 주소를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+            "copiedUrl": "에디터 주소가 복사되었습니다",
+            "refreshDesktop": "링크 새로 고침",
+            "refreshDesktopNote": "특별한 일이 없으면 새로 고칠 필요가 없습니다",
         }
     };
 
@@ -681,11 +689,20 @@
     // 没有「全部」态：未记录选择时按第一项（西文）处理，任何路径都不会回到不筛选
     var LANG_KEYS = ["latin", "zh", "ja", "ko"];
 
-    // 主语言判定与分类计算完全一致（族名地区标记优先，其次 zh > ja > ko），
-    // 三者都不含的归「西文」，因此同一款字体只会落在一个胶囊里
+    // 有效中文 = fontconfig 标 zh 或基本汉字覆盖达标（zh_extra）。字体自报 primary
+    // 只有在该语言覆盖为真时才算数；否则按 中文→日文→韩文→西文 回退。
+    // 与网页编辑器 primaryLangOf 同一规则，两边结果必须一致。
     function primaryLang(font) {
-        var lang = font && (font.primary || (font.zh ? "zh" : font.ja ? "ja" : font.ko ? "ko" : ""));
-        return lang || "latin";
+        var zh = !!(font && (font.zh || font.zh_extra));
+        var declared = font && font.primary;
+        if ((declared === "zh" && zh) || (declared === "ja" && font.ja) ||
+            (declared === "ko" && font.ko)) {
+            return declared;
+        }
+        if (zh) return "zh";
+        if (font && font.ja) return "ja";
+        if (font && font.ko) return "ko";
+        return "latin";
     }
 
     // DFL 导出缺失时的一次性降级说明（1.4.26 原生上下文菜单方案）：确认菜单走不了 Steam
@@ -728,24 +745,34 @@
     // 需要的数据全部由 props 传入；事件回调统一经 props.api（ref）转发到父组件
     // 最新闭包，避免 memo 跳过重渲染时读到旧状态。
 
-    // 行内容：档位 0=纯名 / 1=方案 A 单行样张 / 2=方案 B 常规+粗体；expandLevel>0 追加 C 方案展开块。
-    // 展开块 DOM 常驻但 display:none——Chromium 对隐藏内容不加载字体，聚焦时才真正渲染（懒加载）
-    function fpRowContent(font, sample, boldLabel, previewLevel, expandLevel, sampleLang) {
+    // 行内容：档位 0=纯名 / 1=方案 A 单行样张 / 2=网页同款三行（族名粗体样张 + 西文 + 中日韩）；
+    // expandLevel>0 追加 C 方案展开块。展开块 DOM 常驻但 display:none——Chromium 对隐藏内容
+    // 不加载字体，聚焦时才真正渲染（懒加载）
+    function fpRowContent(font, sample, previewLevel, expandLevel, sampleLang, synthNone, noGlyph) {
         var slot = fpPreviewSlot(font.family);
         var familyCss = '"' + slot + '"';
         // data-* 只给 IO 用：滚进视口的预览行才去后端取 @font-face URL（懒加载）
         var loadAttrs = { "data-fp-font": font.family, "data-fp-slot": slot };
-        // 名字永远用自身字体渲染：fp-nm 挂同样的 data-* 与 --fp-family，进 IO 懒加载
-        // 集合（与预览档位无关，预览关闭时也生效）；@font-face 未到位前 CSS 里
-        // "slot", inherit 兜底显示默认字体，到位后浏览器按 cmap 逐字符换字自动重排。
-        // 名字是面板 UI 文字 → lang 用 UI_LANG_TAG；样张行 lang 由 FontRowBase 按字体能力算好传入
-        var kids = [h("div", { className: "fp-fname fp-nm", lang: UI_LANG_TAG, style: { "--fp-family": familyCss }, ...loadAttrs }, font.family)];
+        // 名字永远用自身字体渲染；字重固定为默认命中的常规字重，不做字重合成。
+        var nameClass = "fp-fname fp-nm";
+        var kids = [h("div", { className: nameClass, lang: UI_LANG_TAG, style: { "--fp-family": familyCss }, ...loadAttrs }, font.family)];
         if (previewLevel === 1) {
             kids.push(h("div", { className: "fp-prev fp-prev-a", lang: sampleLang, style: { "--fp-family": familyCss }, ...loadAttrs }, sample));
         } else if (previewLevel === 2) {
-            kids.push(h("div", { className: "fp-prev", lang: sampleLang, style: { "--fp-family": familyCss }, ...loadAttrs }, sample));
-            kids.push(h("div", { className: "fp-prev fp-prev-b", lang: sampleLang, style: { "--fp-family": familyCss }, ...loadAttrs },
-                h("span", { className: "fp-badge" }, boldLabel + "  "), sample));
+            // 第二、三行：西文 + 中日韩（按最终语言选样张；无中日韩字形省掉第三行）
+            var latText = SAMPLES.prevEn;
+            var lang = primaryLang(font);
+            var cjkText = lang === "zh" ? SAMPLES.prevZh : lang === "ja" ? SAMPLES.exJa : SAMPLES.exKo;
+            var cjkLang = lang === "zh" ? "zh-CN" : lang;
+            if (noGlyph) {
+                // 无样张字形（预期失败）：只保留一行错误文案，避免同一提示重复两行
+                kids.push(h("div", { className: "fp-prev fp-prev-lat", lang: UI_LANG_TAG, style: { "--fp-family": familyCss }, ...loadAttrs }, t("err.noSampleGlyphs", font.family)));
+            } else {
+                kids.push(h("div", { className: "fp-prev fp-prev-lat", lang: "en", style: { "--fp-family": familyCss }, ...loadAttrs }, latText));
+                if (lang !== "latin") {
+                    kids.push(h("div", { className: "fp-prev fp-prev-cjk", lang: cjkLang, style: { "--fp-family": familyCss }, ...loadAttrs }, cjkText));
+                }
+            }
         }
         if (expandLevel > 0) {
             // 展开行文本恒定 → lang 用常量；fp-ex-label 继承所在行 lang，不单独覆盖
@@ -797,7 +824,6 @@
             sampleZh = noGlyphText;
         }
         var sample = (font.zh || font.zh_extra) ? sampleZh : sampleEn;
-        var boldLabel = font.has_bold ? "BOLD" : "SYNTH";
         // 替换文案是 UI 语言：该行 lang 用 UI 语言映射，勿沿用字体能力值
         var sampleLang = (props.previewLevel > 0 && noGlyph) ? UI_LANG_TAG
             : ((font.zh || font.zh_extra) ? "zh-CN" : "en");
@@ -806,8 +832,10 @@
             h(deckyFrontendLib.ButtonItem, {
                 layout: "below",
                 disabled: busy,
-                description: (font.zh ? t("fontChinese") : t("fontNoChinese")) +
-                    (font.has_bold ? t("boldYes") : t("boldNo")) +
+                description: (primaryLang(font) === "zh" ? t("fontChinese")
+                    : primaryLang(font) === "ja" ? t("fontJa")
+                    : primaryLang(font) === "ko" ? t("fontKo") : t("fontNoCjk")) +
+                    " · " + (font.has_bold ? t("boldYes") : t("boldNo")) +
                     (font.mono ? t("monoTag") : "") +
                     (isFav ? t("favTag") : "") +
                     (inUse ? t("inUse") : ""),
@@ -831,10 +859,10 @@
                     else if (btn === BTN_Y && sectionId) api.current.collapseSection(sectionId);
                 },
             },
-                // ↓ 档位化预览：0=纯字体名（原 1.4.2 行为）/ 1=方案 A / 2=方案 B；
+                // ↓ 档位化预览：0=纯字体名（原 1.4.2 行为）/ 1=方案 A / 2=网页同款三行；
                 //   C 方案展开块由开关控制（expandLevel>0）
                 props.previewOn || props.expandLevel > 0
-                    ? fpRowContent(font, sample, boldLabel, props.previewLevel, props.expandLevel, sampleLang)
+                    ? fpRowContent(font, sample, props.previewLevel, props.expandLevel, sampleLang, props.synthNone, noGlyph)
                     : font.family
             ),
             alias ? aliasLine(alias) : null
@@ -854,6 +882,7 @@
             a.previewOn === b.previewOn &&
             a.previewLevel === b.previewLevel &&
             a.expandLevel === b.expandLevel &&
+            a.synthNone === b.synthNone &&
             a.noGlyph === b.noGlyph &&
             a.api === b.api;
     }
@@ -949,6 +978,12 @@
         var messageHook = useState("");
         var message = messageHook[0];
         var setMessage = messageHook[1];
+
+        // 动作失败常驻提示：只由动作 RPC 的失败回包写入，直到下一次动作开始
+        // 或动作成功回包才清除；settled/无字形等只读回包绝不碰它。
+        var lastErrorHook = useState("");
+        var lastError = lastErrorHook[0];
+        var setLastError = lastErrorHook[1];
 
         var collapsedHook = useState({});
         var collapsed = collapsedHook[0];
@@ -1049,20 +1084,55 @@
             }
             setMessage(textOf(payload));
             setState(payload);
+            // 后端持久化的常驻错误（启动恢复失败 / 自动补注失败 / 运行中热删 fontTools）：
+            // 有就常驻显示；没有就【不清】lastError——清错只由动作开始/成功负责，
+            // 避免只读 settle 把启动错误刷掉。last_error 用的是 key，不是 error_key，
+            // 所以不能直接喂给 textOf()。
+            var le = payload.last_error;
+            if (le && typeof le === "object") {
+                var leText = le.key
+                    ? t.apply(null, [le.key].concat(le.args || []))
+                    : (le.message || "");
+                if (leText) setLastError(leText);
+            }
         }
 
+        // 只有真正改注入的动作 RPC 才写/清常驻错误；读取类方法不参与。
+        // 注：bundle 里重新注入的方法名是 "reapply"（不是 reapply_font），两者都列入以防别名。
         function call(method, args) {
+            var ACTION_METHODS = {
+                set_font: true,
+                set_cjk_font: true,
+                set_split_options: true,
+                reapply: true,
+                reapply_font: true,
+                reset_font: true
+            };
             var seq = ++reqSeqRef.current; // 发起前自增并捕获代号
+            var isAction = !!ACTION_METHODS[method];
             return serverApi.callPluginMethod(method, args || {}).then(function (res) {
                 var value = unwrap(res);
                 if (res && res.success === false) {
-                    setMessage(textOf(value) || t("callFailed", method));
+                    var transportError = textOf(value) || t("callFailed", method);
+                    setMessage(transportError);
+                    if (isAction) setLastError(transportError);
                     return null;
+                }
+                if (isAction) {
+                    // 回包体 ok:false / error_key 也是失败，且会被 applyPayload 清掉 message，
+                    // 必须落到常驻 lastError，否则 settle 一拉权威状态红字就没了。
+                    if (value && (value.ok === false || value.error_key)) {
+                        setLastError(textOf(value) || t("callFailed", method));
+                    } else {
+                        setLastError(""); // 动作成功：清掉上一次的常驻错误
+                    }
                 }
                 if (seq === reqSeqRef.current) applyPayload(value); // 仅最新请求回包才覆盖状态
                 return value;
             }).catch(function (e) {
-                setMessage(t("callFailedDetail", method, String(e)));
+                var detail = t("callFailedDetail", method, String(e));
+                setMessage(detail);
+                if (isAction) setLastError(detail);
                 return null;
             });
         }
@@ -1182,30 +1252,28 @@
                     seen[family] = "error";
                     return;
                 }
-                var fmt = FP_PREVIEW_MIME_FORMAT[value.mime] || "truetype";
-                var rule = '@font-face{font-family:"' + slot + '";font-style:normal;' +
-                    'font-weight:400;font-display:swap;src:url("' + value.url + '") ' +
-                    'format("' + fmt + '");}\n';
-                if (value.bold_url) {
-                    // 有 Bold 面：同 slot 族名追加第二条 700 @font-face。必须在这里一次
-                    // 拼齐——commitPreviewRule per-slot 只写一次，不能分两次调用。
-                    // 预览粗样张自此显示字体真 Bold，与 Steam 实际渲染一致；无 bold_url
-                    // （旧后端/家族无 Bold 面）时行为同现状，粗样张按 synthesis:none 显示 400。
-                    var boldFmt = FP_PREVIEW_MIME_FORMAT[value.bold_mime] || fmt;
+                // 按真实字重注册全部面（400/500/600/700…）：600 请求才能按 CSS 规则
+                // 命中最近的真面；旧后端只给 url/bold_url 时退化为 400 + 700 两条。
+                var faceList = (Array.isArray(value.faces) && value.faces.length)
+                    ? value.faces
+                    : [{ weight: 400, url: value.url, mime: value.mime }].concat(
+                        value.bold_url ? [{ weight: 700, url: value.bold_url, mime: value.bold_mime }] : []);
+                var rule = "";
+                for (var fi = 0; fi < faceList.length; fi++) {
+                    var pf = faceList[fi];
+                    var ffmt = FP_PREVIEW_MIME_FORMAT[pf.mime] || "truetype";
                     rule += '@font-face{font-family:"' + slot + '";font-style:normal;' +
-                        'font-weight:700;font-display:swap;src:url("' + value.bold_url + '") ' +
-                        'format("' + boldFmt + '");}\n';
+                        'font-weight:' + pf.weight + ';font-display:swap;src:url("' + pf.url + '") ' +
+                        'format("' + ffmt + '");}\n';
                 }
                 seen[family] = "ok";
                 commitPreviewRule(slot, rule);
                 // 触发浏览器真正下载字体子集（全量预热依赖它）；不再挂任何加载期门控回调。
                 // 门控对横向跳无效且会造成字体名短暂消失的闪烁，已全撤（用户明确要求）。
                 try {
-                    var loaded = document.fonts.load('15px "' + slot + '"');
-                    if (loaded && typeof loaded.catch === "function") loaded.catch(function () {});
-                    if (value.bold_url) {
-                        var loaded700 = document.fonts.load('700 15px "' + slot + '"');
-                        if (loaded700 && typeof loaded700.catch === "function") loaded700.catch(function () {});
+                    for (var fw = 0; fw < faceList.length; fw++) {
+                        var loaded = document.fonts.load(String(faceList[fw].weight) + ' 15px "' + slot + '"');
+                        if (loaded && typeof loaded.catch === "function") loaded.catch(function () {});
                     }
                 } catch (e) {}
             }).catch(function () {
@@ -1498,6 +1566,7 @@
         // 写入槽位：复用现有 set_font / set_cjk_font，动作后照常短轮询确认三行状态
         function applyToSlot(slot, family) {
             if (busy) return;
+            setLastError(""); // 新动作开始：清掉上一次的常驻错误
             setBusy(true);
             setInjecting(true);
             actionPendingRef.current = true;
@@ -1586,6 +1655,7 @@
 
         function reset() {
             if (busy) return;
+            setLastError(""); // 新动作开始：清掉上一次的常驻错误
             setBusy(true);
             setInjecting(true);
             actionPendingRef.current = true;
@@ -1605,6 +1675,7 @@
         // 没选字体时安静地什么都不做（不发请求、不弹提示）
         function reapplyFont() {
             if (busy || (!current && !(state && state.family_cjk))) return;
+            setLastError(""); // 新动作开始：清掉上一次的常驻错误
             setBusy(true);
             setInjecting(true);
             actionPendingRef.current = true;
@@ -1629,16 +1700,12 @@
         var synthNone = !!(state && state.synth_weight_none);
         // 字体预览样张档位：0 关闭 / 1 方案 A / 2 方案 B（兼容旧布尔 preview 键，缺省视为 2）
         var previewLevel = 2;
-        var expandLevel = 0;
+        var expandLevel = 1;  // 已取消开关，恒展开（与原勾选时行为一致）
         if (state) {
             if (typeof state.preview_level === "number") {
                 previewLevel = Math.max(0, Math.min(2, state.preview_level | 0));
             } else {
                 previewLevel = state.preview === false ? 0 : 2;
-            }
-            if (typeof state.expand_level === "number") {
-                // C 方案已改为开关：旧 2 档（内嵌）迁移为开启，只保留 0 关 / 1 开
-                expandLevel = (state.expand_level | 0) > 0 ? 1 : 0;
             }
         }
         // 预览缓存字节上限（MB）：payload 为后端权威值，收敛到 1-30
@@ -1671,6 +1738,7 @@
         // 后端会按当前字体重新注入一次，所以动作后照常走一次有界轮询确认三行状态
         function toggleSplit() {
             if (busy) return;
+            setLastError(""); // 新动作开始：清掉上一次的常驻错误
             setBusy(true);
             setInjecting(true);
             actionPendingRef.current = true;
@@ -1688,6 +1756,7 @@
 
         function toggleSynth() {
             if (busy) return;
+            setLastError(""); // 新动作开始：清掉上一次的常驻错误
             setBusy(true);
             setInjecting(true);
             actionPendingRef.current = true;
@@ -1707,6 +1776,7 @@
         // 档位由原生 SliderField 的 onChange 落盘，C 方案开关由 ToggleField 落盘（setLevels）。
         function setLevels(patch) {
             if (busy) return;
+            setLastError(""); // 新动作开始：清掉上一次的常驻错误（同样走 set_split_options）
             setBusy(true);
             stopSettle();
             call("set_split_options", patch).then(function (value) {
@@ -2025,10 +2095,8 @@
         }
 
         // 只在整体性故障时出现的单行提示；某一路未注入已由卡内摘要行表达，不再重复
-        var problemText = null;
-        if (state && state.error) {
-            problemText = String(state.error);
-        }
+        // 常驻红字优先取动作失败文本；state.error 仅作后端已有错误的兜底。
+        var problemText = lastError || (state && state.error ? String(state.error) : null);
 
         // 注入历史摘要：只读后端记录的「最近一次注入」结果，不做任何实时检测。
         // injecting = 本实例闭包路径(v3);liveBusy = 模块信标镜像(v3.1,菜单流死闭包
@@ -2261,6 +2329,7 @@
                 previewOn: previewOn,
                 previewLevel: previewLevel,
                 expandLevel: expandLevel,
+                synthNone: synthNone,
                 noGlyph: !!(noGlyphState && noGlyphState[font.family]),
                 api: rowApiRef,
             });
@@ -2385,34 +2454,32 @@
             ".fp-lang-pill.fp-lang-on,.fp-lang-pill.fp-lang-on:hover{" +
             "background:rgba(255,255,255,0.22)!important;color:#ffffff!important;font-weight:600;}" +
             ".fp-lang-pill.fp-lang-on .fp-lang-count{opacity:0.95;font-weight:600;}" +
-            // 方案 B：常规 + 粗体双样张
+            // 档位 2：族名粗体样张 + 西文 + 中日韩（网页同款三行）
             // 关键：选择器 html body .fp-prev 特异性 (0,1,2) 高于后端 html body * (0,0,2)，
             // 同为 !important 时本规则胜出，不依赖注入先后顺序。
             ".fp-frow{width:100%;text-align:left!important;}" +
             ".fp-fname{font-size:13px!important;font-weight:600!important;color:#ffffff!important;" +
             "line-height:1.35!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;}" +
-            // 视觉层级（方案 B）：统一左对齐轴 + 字体名做主角。字体名放大到 16px 纯白、
+            // 视觉层级：统一左对齐轴 + 字体名做主角。字体名放大到 16px 纯白、
             // 样张退到 15px 灰（见下），让「哪个是名字 / 哪个是预览」一眼可分。
             // 只作用于字体列表行的字体名；档位标签已由原生 SliderField 渲染，不走这里。
             // 字体名自动换行：覆盖基线 nowrap/省略号，长名可折行（样张仍保持单行省略）。
             "html body .fp-font-row .fp-fname{font-size:16px!important;letter-spacing:0.3px!important;text-align:left!important;" +
             "white-space:normal!important;overflow:visible!important;text-overflow:clip!important;overflow-wrap:anywhere!important;}" +
+            // 字体名行统一 600 且禁用合成：与网页字体库 .fam-name 保持一致；
+            // 600 来自上面的 .fp-fname 基线与 ButtonItem 继承，这里不再额外覆盖。
             // 名字渲染自身字体：@font-face（极小子集）按需注入后逐字符生效；缺字形
             // 字符回退后面的 UI 默认字体链（= 继承链，实测 Motiva Sans…），观感与
             // 旧版一致，无豆腐。注意 fallback 不能写 inherit——CSS-wide 关键字混进
             // 族名列表会让整条声明在计算值阶段作废（首个实现踩坑：名字不换字体）。
             // 特异性 (0,1,2) 高于后端注入的 html body * (0,0,2)，与 .fp-prev 同策略。
             "html body .fp-nm{font-family:var(--fp-family),Motiva Sans,Arial,Helvetica,sans-serif!important;}" +
-            "html body .fp-prev,html body .fp-prev-b{" +
+            "html body .fp-prev{" +
             "font-family:var(--fp-family)!important;font-size:15px!important;line-height:1.4!important;" +
             "color:rgba(195,200,207,0.72)!important;white-space:nowrap!important;overflow:hidden!important;" +
             "text-overflow:ellipsis!important;}" +
-            "html body .fp-prev{margin-top:9px!important;}" +
-            "html body .fp-prev-b{font-weight:700!important;font-size:14px!important;" +
-            "color:rgba(195,200,207,0.6)!important;margin-top:2px!important;" +
-            "border-top:1px solid rgba(255,255,255,0.06)!important;padding-top:5px!important;}" +
-            "html body .fp-badge{font-size:11px!important;font-weight:600!important;" +
-            "letter-spacing:0.5px!important;color:rgba(138,180,248,0.95)!important;}" +
+            "html body .fp-prev-lat{margin-top:7px!important;}" +
+            "html body .fp-prev-cjk{margin-top:2px!important;}" +
             // 聚焦态配色（方案 A）：不再迁就 ButtonItem 的白底去写深色字，而是直接把白底
             // 压成深灰蓝半透明高亮 + #66c0f4 蓝框，与分区标题行 .fp-sec/.fp-flat 的聚焦
             // 样式（见 1649-1654 行）完全统一；字恢复默认浅色，在深底上清晰可读、不再刺眼。
@@ -2456,8 +2523,11 @@
             // 预览相关行禁用合成粗体：与后端注入的 synthesis:none 对齐，无 Bold 字体的
             // 粗样张显示 400 = Steam 实际观感；有 Bold 字体由 700 @font-face 显示真粗，
             // 合成永不参与。注入前后预览零变化（"注入前假粗、注入后细"跳变彻底消失）。
-            "html body .fp-fname,html body .fp-prev,html body .fp-prev-b,html body .fp-ex-line{" +
+            "html body .fp-fname,html body .fp-prev,html body .fp-ex-line{" +
             "font-synthesis-weight:none!important;}" +
+            // 样张声明字重与网页端统一为 400：样张展示常规阅读观感，600 只是
+            // ButtonItem 标签的继承值，并非设计意图；名字行 .fp-fname 仍保留 600。
+            "html body .fp-prev,html body .fp-ex-line{font-weight:400!important;}" +
             "html body .fp-ex-label{display:inline-block;width:30px!important;" +
             "font-family:\"Fira Sans\",\"Noto Sans CJK SC\",sans-serif!important;" +
             "font-size:11px!important;font-weight:600!important;letter-spacing:0.5px!important;" +
@@ -2658,31 +2728,19 @@
                     value: faceCacheMb, min: 64, max: 1024, step: 1,
                     showValue: true, validValues: "steps", minimumDpadGranularity: 1,
                     label: t("faceCacheMb"),
-                    description: t("faceCacheMbDesc"),
                     layout: "below",
                     onChange: function (v) { pushFaceCacheMb(v); },
                 })
             ),
             // 字体预览样张档位滑块：0 关闭 / 1 方案 A / 2 方案 B
-            h(TierSliderRow, { key: "fp-preview:row", label: t("previewSamples"), note: t("previewNote"), level: previewLevel,
+            h(TierSliderRow, { key: "fp-preview:row", label: t("previewSamples"), level: previewLevel,
                 setLevel: function (v) { setLevels({ preview_level: v }); },
                 notches: [t("levelOff"), t("notchA"), t("notchB")] }),
-            // C 方案聚焦展开开关：0 关闭 / 1 叠加（旧 2 档内嵌已移除，旧值迁移为开启）
-            h(deckyFrontendLib.PanelSectionRow, { key: "fp-expand:row" },
-                h(deckyFrontendLib.ToggleField, {
-                    label: t("previewExpand"),
-                    description: t("previewExpandNote"),
-                    checked: expandLevel > 0,
-                    disabled: busy,
-                    useToggleRail: true,
-                    onChange: function () { setLevels({ expand_level: expandLevel > 0 ? 0 : 1 }); },
-                })
-            ),
+            // C 方案聚焦展开：已取消 UI 开关，恒为开启（展开块常驻、聚焦时显示）
             // 禁用假加粗：已独立于分槽主开关，无条件显示
             h(deckyFrontendLib.PanelSectionRow, { key: "fp-split:synthrow" },
                 h(deckyFrontendLib.ToggleField, {
                     label: t("subSynth"),
-                    description: t("subSynthNote"),
                     checked: synthNone,
                     disabled: busy,
                     useToggleRail: true,
@@ -2693,7 +2751,6 @@
             h(deckyFrontendLib.PanelSectionRow, { key: "fp-split:row" },
                 h(deckyFrontendLib.ToggleField, {
                     label: t("splitMode"),
-                    description: t("splitNote"),
                     checked: splitOn,
                     disabled: busy,
                     useToggleRail: true,
@@ -2721,6 +2778,84 @@
                             : { opacity: 0.55, fontSize: "11px", lineHeight: "1.5" },
                     }, copyMsg)
                 )
+                : null
+        );
+
+        // 桌面编辑器分区（1.4.33 D7）：单行——本机编辑器地址（可聚焦，点击即复制）。
+        // 仅本机访问（后端恒绑 127.0.0.1），地址取 payload 的 config_url；
+        // 复制走剪贴板 API，不可用时退回隐藏 textarea + execCommand（copyLog 同款兜底）。
+        var desktopUrl = (state && typeof state.config_url === "string") ? state.config_url : null;
+        // 复制反馈独立于日志复制（copyMsg），只落在本区地址行下方
+        var desktopCopyHook = useState("");
+        var desktopCopyMsg = desktopCopyHook[0];
+        var setDesktopCopyMsg = desktopCopyHook[1];
+
+        function copyDesktopUrl() {
+            if (!desktopUrl) return;
+            var done = function () { setDesktopCopyMsg(t("copiedUrl")); };
+            var fallback = function () {
+                if (copyViaTextarea(desktopUrl)) done();
+                else setDesktopCopyMsg(t("copyFail") + t("clipboardDenied"));
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(desktopUrl).then(done).catch(fallback);
+            } else {
+                fallback();
+            }
+        }
+
+        var desktopSection = h(deckyFrontendLib.PanelSection, { title: t("desktopTitle") },
+            // 地址行：整行可聚焦（Tab 可达，Steam 焦点态沿用 .fp-flat/.fp-row-focus），
+            // A 键/点击即复制完整地址；长 URL 在窄面板折行（与 cefPortInfo 行同款属性）。
+            h(deckyFrontendLib.PanelSectionRow, { key: "fp-desktop:url" },
+                h(deckyFrontendLib.Focusable, {
+                    tabIndex: 0,
+                    className: "fp-flat",
+                    focusClassName: "fp-row-focus",
+                    onActivate: copyDesktopUrl,
+                    onClick: copyDesktopUrl,
+                    style: {
+                        display: "block",
+                        padding: "12px 14px",
+                        borderRadius: "4px",
+                        outline: "none",
+                        cursor: desktopUrl ? "pointer" : "default",
+                        transition: "background 80ms linear",
+                    },
+                },
+                    h("div", {
+                        style: desktopUrl
+                            ? { color: "#66c0f4", fontSize: "12px", lineHeight: "1.7", textDecoration: "underline", whiteSpace: "normal", overflowWrap: "anywhere", wordBreak: "break-word" }
+                            : { opacity: 0.55, fontSize: "10px", lineHeight: "1.7", whiteSpace: "normal", overflowWrap: "anywhere", wordBreak: "break-word" },
+                    }, desktopUrl ? t("desktopUrl", desktopUrl) : t("editorUrlUnavailable"))
+                )
+            ),
+            // 刷新行：自救入口（重掷 token 并落盘、重试固定端口、自动重注入修复字体地址）
+            h(deckyFrontendLib.PanelSectionRow, { key: "fp-desktop:refresh" },
+                h("div", { style: { width: "100%" } },
+                    h(deckyFrontendLib.ButtonItem, {
+                        layout: "below",
+                        disabled: busy,
+                        onClick: function () {
+                            if (busy) return;
+                            setBusy(true);
+                            // 成功后回包经 call 内部 applyPayload，上方地址行随新 payload 刷新
+                            call("refresh_desktop_config", {}).then(function () {
+                                setBusy(false);
+                            }).catch(function () { setBusy(false); });
+                        },
+                    }, t("refreshDesktop")),
+                    h("div", { style: { opacity: 0.55, fontSize: "10px", lineHeight: "1.5", whiteSpace: "normal", overflowWrap: "anywhere", wordBreak: "break-word" } },
+                        t("refreshDesktopNote"))
+                )
+            ),
+            desktopCopyMsg
+                ? h(deckyFrontendLib.PanelSectionRow, { key: "fp-desktop:copymsg" },
+                    h("div", {
+                        style: desktopCopyMsg.indexOf(t("copyFail")) === 0
+                            ? { color: "#ff9b90", fontSize: "11px", lineHeight: "1.6", padding: "2px 14px 4px" }
+                            : { opacity: 0.55, fontSize: "11px", lineHeight: "1.6", padding: "2px 14px 4px" },
+                    }, desktopCopyMsg))
                 : null
         );
 
@@ -2813,7 +2948,7 @@
         return h("div", { ref: function (el) { rootRef.current = el; } },
             h("style", { key: "fp-focus-css" }, focusCss),
             h("style", { key: "fp-preview-font-css", ref: previewStyleRef }),
-            currentSection, pickerSection, categorySections, actionSection, advancedSection,
+            currentSection, pickerSection, categorySections, actionSection, advancedSection, desktopSection,
             confirmMenu());
     }
 

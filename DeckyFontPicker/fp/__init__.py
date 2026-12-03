@@ -1,11 +1,11 @@
 """DeckyFontPicker 模块化包：由薄入口 main.py 全量 re-export。
 
-模块按依赖顺序排列：config -> util -> fonts -> state -> cache -> cef -> plugin。
+模块按依赖顺序排列：config -> util -> fonts -> state -> cache -> editor -> cef -> plugin。
 全局可变单例只在 config.py 定义一份，其余模块 import 同一对象引用。
 """
 from __future__ import annotations
 
-from . import config, util, fonts, state, cache, cef, plugin
+from . import config, util, fonts, state, cache, editor, cef, plugin
 from .config import (
     HOME,
     PLUGIN_DIR,
@@ -141,8 +141,23 @@ from .cache import (
     cache_files_for_state,
     _protected_cache_files,
 )
+from .editor import (
+    CONFIG_API_BODY_LIMIT,
+    _CONFIG_POST_ROUTES,
+    _CONFIG_REQUIRED,
+    config_url,
+    serve_config,
+    _serve_config_post,
+    _build_rpc_coro,
+    _payload_bridge_coro,
+    _config_state,
+    _EDITOR_403_HTML,
+    _EDITOR_HTML,
+)
 from .cef import (
     FontServer,
+    DESKTOP_CONFIG_DEFAULT_PORT,
+    DESKTOP_CONFIG_TOKEN_KEY,
     TOKEN_TTL,
     _tab_lock,
     _decky_token,
@@ -295,7 +310,20 @@ __all__ = [
     '_prepare_preview_face',
     'cache_files_for_state',
     '_protected_cache_files',
+    'CONFIG_API_BODY_LIMIT',
+    '_CONFIG_POST_ROUTES',
+    '_CONFIG_REQUIRED',
+    'config_url',
+    'serve_config',
+    '_serve_config_post',
+    '_build_rpc_coro',
+    '_payload_bridge_coro',
+    '_config_state',
+    '_EDITOR_403_HTML',
+    '_EDITOR_HTML',
     'FontServer',
+    'DESKTOP_CONFIG_DEFAULT_PORT',
+    'DESKTOP_CONFIG_TOKEN_KEY',
     'TOKEN_TTL',
     '_tab_lock',
     '_decky_token',
