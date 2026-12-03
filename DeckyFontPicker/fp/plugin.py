@@ -16,9 +16,9 @@ from .state import (_clean_favorites, _expand_level_of, _face_cache_mb_of,
                     _norm_expand, _norm_level, _norm_preview_cache_mb,
                     _preview_cache_mb_of, _preview_level_of, _push_history,
                     _read_state_with_actions, read_state, write_state)
-from .cache import (_NoSampleGlyphs, _ensure_font_file, _ensure_latin_file, _is_cache_file,
-                    _prepare_preview_face, _prepare_preview_faces, _prune_font_cache,
-                    _prune_preview_cache, _protected_cache_files)
+from .cache import (_NoSampleGlyphs, _clear_font_cache, _ensure_font_file, _ensure_latin_file,
+                    _is_cache_file, _prepare_preview_face, _prepare_preview_faces,
+                    _prune_font_cache, _prune_preview_cache, _protected_cache_files)
 from .cef import (DESKTOP_CONFIG_TOKEN_KEY, FontServer, _cef_fetch, _cef_port_hint,
                   _cef_titles, _remove_css, _replace_css, _scan_uid, _style_exists)
 from .editor import config_url
@@ -433,6 +433,23 @@ class Plugin:
         removed = await asyncio.to_thread(_prune_font_cache, tuple(protect))
         log(f"face 缓存上限修剪完成：反推保护 {len(protect)} 个缓存名，删除 {removed} 个")
         return plugin._payload()
+
+    async def clear_font_cache(self):
+        """清除 face 字体缓存（面板 / 网页「清除字体缓存」入口）。
+
+        只删 CACHE_DIR 顶层 face 缓存；当前注入与选中字体反推出的保护文件保留，
+        因此 CSS 里的字体 URL 不会 404，注入状态不受影响。不碰 preview/ 样张缓存，
+        不改 face_cache_mb，也不触发重新注入；列表/样张下次需要时按需重建。
+        删除失败（文件被占用）只记日志并在返回统计里计数，不抛异常。
+        """
+        plugin = _bind(self)
+        state = read_state()
+        families = await asyncio.to_thread(_family_map)
+        protect = _protected_cache_files(state, families)
+        result = await asyncio.to_thread(_clear_font_cache, tuple(protect))
+        log(f"清除字体缓存完成：反推保护 {len(protect)} 个缓存名，"
+            f"删除 {result['removed']} 个，失败 {result['failed']} 个")
+        return {"ok": True, **result, **plugin._payload()}
 
     async def reapply(self):
         plugin = _bind(self)

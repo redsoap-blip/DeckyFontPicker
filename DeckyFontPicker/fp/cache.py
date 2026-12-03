@@ -115,6 +115,46 @@ def _prune_font_cache(protect=(), limit_bytes=None):
     return removed + part_removed
 
 
+def _clear_font_cache(protect=()):
+    """清空主 face 缓存目录顶层的字体缓存，保留当前注入所需文件。
+
+    边界与 _prune_font_cache 一致：只处理顶层 *.ttf/*.otf/*.woff/*.woff2，
+    不删目录、不碰 preview/ 子目录与其它文件。protect 由 cache_files_for_state
+    反推——当前已注入的字体文件必须保留，否则 CSS 里的字体 URL 会 404。
+    删除失败（例如文件正被占用）只记日志并继续，返回统计供前端反馈。
+    """
+    protected = {os.path.abspath(p) for p in protect if p}
+    try:
+        names = os.listdir(CACHE_DIR)
+    except OSError:
+        return {"removed": 0, "freed": 0, "kept": 0, "failed": 0}
+    removed = kept = failed = 0
+    freed = 0
+    for name in names:
+        if not name.lower().endswith(CACHE_EXTS):
+            continue
+        path = os.path.join(CACHE_DIR, name)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if not os.path.isfile(path):
+            continue
+        if os.path.abspath(path) in protected:
+            kept += 1
+            continue
+        try:
+            os.remove(path)
+        except OSError as exc:
+            failed += 1
+            log(f"清除字体缓存：{name} 删除失败（{exc.strerror or exc}），可能正被占用，保留")
+            continue
+        removed += 1
+        freed += st.st_size
+    log(f"清除字体缓存：删除 {removed} 个，释放 {_human_size(freed)}；"
+        f"保留当前注入 {kept} 个；失败 {failed} 个")
+    return {"removed": removed, "freed": freed, "kept": kept, "failed": failed}
+
 
 def _woff2_or_ttf(ttf, woff2, timed=False):
     """woff2 尾块唯一入口：合法 ttf 已在手，能压则压（成功即删 ttf），

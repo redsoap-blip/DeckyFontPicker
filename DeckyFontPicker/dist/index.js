@@ -216,6 +216,9 @@
             "previewCacheTitle": "预览缓存上限",
             "previewCacheNote": "预览子集的磁盘缓存上限（MB），默认 8MB，约可容纳 700 个以上字体预览。调大减少重复裁剪，调小更省磁盘。1–30MB。",
             "faceCacheMb": "face 缓存上限",
+            "clearFontCache": "清除字体缓存",
+            "fontCacheCleared": "字体缓存已清除",
+            "fontCacheClearFailed": "清除字体缓存失败",
             "copyLog": "复制日志",
             "history.empty": "暂无使用记录",
             "clearHistory": "清除历史字体记录",
@@ -323,6 +326,9 @@
             "previewCacheTitle": "Preview cache limit",
             "previewCacheNote": "Disk cache limit for font preview subsets (MB). Default 8MB holds roughly 700+ previews. Larger = fewer re-subsets; smaller = less disk. 1-30MB.",
             "faceCacheMb": "Face cache limit",
+            "clearFontCache": "Clear font cache",
+            "fontCacheCleared": "Font cache cleared",
+            "fontCacheClearFailed": "Failed to clear font cache",
             "copyLog": "Copy log",
             "history.empty": "No history yet",
             "clearHistory": "Clear font history",
@@ -430,6 +436,9 @@
             "previewCacheTitle": "プレビューキャッシュ上限",
             "previewCacheNote": "プレビュー用サブセットのディスクキャッシュ上限（MB）。既定 8MB で 700 個以上のプレビューを保持。大きくすると再サブセットが減り、小さくするとディスクを節約。1–30MB。",
             "faceCacheMb": "face キャッシュ上限",
+            "clearFontCache": "フォントキャッシュを消去",
+            "fontCacheCleared": "フォントキャッシュを消去しました",
+            "fontCacheClearFailed": "フォントキャッシュの消去に失敗しました",
             "copyLog": "ログをコピー",
             "history.empty": "記録はまだありません",
             "clearHistory": "フォント履歴を消去",
@@ -537,6 +546,9 @@
             "previewCacheTitle": "미리보기 캐시 상한",
             "previewCacheNote": "미리보기 서브셋의 디스크 캐시 상한(MB). 기본 8MB는 700개 이상의 미리보기를 담을 수 있습니다. 크게 하면 재생성이 줄고, 작게 하면 디스크를 절약합니다. 1–30MB.",
             "faceCacheMb": "face 캐시 상한",
+            "clearFontCache": "글꼴 캐시 지우기",
+            "fontCacheCleared": "글꼴 캐시를 지웠습니다",
+            "fontCacheClearFailed": "글꼴 캐시를 지우지 못했습니다",
             "copyLog": "로그 복사",
             "history.empty": "기록이 아직 없습니다",
             "clearHistory": "폰트 기록 지우기",
@@ -967,6 +979,10 @@
         var faceCacheMbTimerRef = useRef(null);
         var faceCacheMbValueRef = useRef(256);
         var faceCacheMbPendingRef = useRef(false);
+        // 清除字体缓存的反馈（独立于复制日志，落在 face 缓存按钮下方）
+        var cacheClearHook = useState("");
+        var cacheClearMsg = cacheClearHook[0];
+        var setCacheClearMsg = cacheClearHook[1];
 
         // 无样张字形字体表（family -> true）：收到 err.noSampleGlyphs 后标记，
         // 触发重渲染让对应行换文案。会话内每个 family 至多触发一次状态更新，
@@ -1820,6 +1836,21 @@
                     if (!faceCacheMbTimerRef.current) faceCacheMbPendingRef.current = false;
                 });
             }, 100);
+        }
+
+        // 清除字体缓存：只删 face 缓存；后端保留当前注入所需文件，不碰样张缓存与上限
+        function clearFontCache() {
+            if (busy) return;
+            setBusy(true);
+            setCacheClearMsg("");
+            call("clear_font_cache", {}).then(function (value) {
+                setBusy(false);
+                setCacheClearMsg(value && value.ok !== false
+                    ? t("fontCacheCleared") : t("fontCacheClearFailed"));
+            }).catch(function () {
+                setBusy(false);
+                setCacheClearMsg(t("fontCacheClearFailed"));
+            });
         }
 
         // 复制日志：后端只读返回裁剪后的最新日志；前端写剪贴板。不占用 busy，也不动其它面板状态
@@ -2732,6 +2763,24 @@
                     onChange: function (v) { pushFaceCacheMb(v); },
                 })
             ),
+            // 清除字体缓存：紧贴 face 缓存上限下方单独一行，整行按钮（与刷新链接行同款布局）
+            h(deckyFrontendLib.PanelSectionRow, { key: "fp-facecache:clear" },
+                h("div", { style: { width: "100%" } },
+                    h(deckyFrontendLib.ButtonItem, {
+                        layout: "below",
+                        disabled: busy,
+                        onClick: clearFontCache,
+                    }, t("clearFontCache"))
+                )
+            ),
+            cacheClearMsg
+                ? h(deckyFrontendLib.PanelSectionRow, { key: "fp-facecache:clearmsg" },
+                    h("div", {
+                        style: cacheClearMsg === t("fontCacheClearFailed")
+                            ? { color: "#ff9b90", fontSize: "11px", lineHeight: "1.6", padding: "2px 14px 4px" }
+                            : { opacity: 0.55, fontSize: "11px", lineHeight: "1.6", padding: "2px 14px 4px" },
+                    }, cacheClearMsg))
+                : null,
             // 字体预览样张档位滑块：0 关闭 / 1 方案 A / 2 方案 B
             h(TierSliderRow, { key: "fp-preview:row", label: t("previewSamples"), level: previewLevel,
                 setLevel: function (v) { setLevels({ preview_level: v }); },

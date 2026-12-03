@@ -43,6 +43,7 @@ _CONFIG_POST_ROUTES = {
     "/config/api/set_cjk_font": "set_cjk_font",
     "/config/api/set_split_options": "set_split_options",
     "/config/api/set_face_cache_mb": "set_face_cache_mb",
+    "/config/api/clear_font_cache": "clear_font_cache",
     "/config/api/toggle_favorite": "toggle_favorite",
     "/config/api/clear_history": "clear_history",
     "/config/api/reset_font": "reset_font",
@@ -59,6 +60,7 @@ _CONFIG_REQUIRED = {
     "set_cjk_font": ("family",),
     "set_split_options": (),
     "set_face_cache_mb": (),
+    "clear_font_cache": (),
     "toggle_favorite": ("family",),
     "clear_history": (),
     "reset_font": (),
@@ -221,6 +223,8 @@ def _build_rpc_coro(plugin, rpc_name, doc):
             preview=doc.get("preview"), preview_cache_mb=doc.get("preview_cache_mb"))
     if rpc_name == "set_face_cache_mb":
         return plugin.set_face_cache_mb(doc.get("value"))
+    if rpc_name == "clear_font_cache":
+        return plugin.clear_font_cache()
     if rpc_name == "toggle_favorite":
         return plugin.toggle_favorite(doc.get("family"))
     if rpc_name == "clear_history":
@@ -838,6 +842,8 @@ _EDITOR_HTML = r"""<!doctype html>
     overflow-wrap: anywhere;
   }
   .hint.err { color: var(--err); font-weight: 600; }
+  #faceCacheMsg:empty { display: none; }
+  .cache-clear-row { margin-top: 0.5rem; }
 
   /* ────────── 按钮通用 ────────── */
   button {
@@ -1499,6 +1505,10 @@ _EDITOR_HTML = r"""<!doctype html>
                  aria-valuetext="256 MB">
           <output id="faceCacheOut" for="faceCache">256 MB</output>
         </div>
+        <div class="actions cache-clear-row">
+          <button type="button" id="clearFaceCache" class="ghost">清除字体缓存</button>
+        </div>
+        <p class="hint" id="faceCacheMsg"></p>
       </div>
     </section>
   </aside>
@@ -2346,6 +2356,15 @@ _EDITOR_HTML = r"""<!doctype html>
   el("faceCache").addEventListener("change", function () {
     var mb = Number(this.value);
     post("set_face_cache_mb", { value: mb }, "字体缓存上限已更新为 " + mb + " MB");
+  });
+
+  // 清除字体缓存：只删 face 缓存（当前注入所需文件由后端保护），不碰样张缓存与上限
+  el("clearFaceCache").addEventListener("click", function () {
+    var msg = el("faceCacheMsg");
+    msg.textContent = "";
+    post("clear_font_cache", {}, "字体缓存已清除", function () {
+      msg.textContent = "字体缓存已清除";
+    });
   });
 
   el("reapplyBtn").addEventListener("click", function () {
