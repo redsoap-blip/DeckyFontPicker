@@ -2781,9 +2781,9 @@
                 : null
         );
 
-        // 桌面编辑器分区（1.4.33 D7）：单行——本机编辑器地址（可聚焦，点击即复制）。
+        // 桌面编辑器分区：单行——本机编辑器地址（可聚焦，点击即复制）。
         // 仅本机访问（后端恒绑 127.0.0.1），地址取 payload 的 config_url；
-        // 复制走剪贴板 API，不可用时退回隐藏 textarea + execCommand（copyLog 同款兜底）。
+        // 复制走剪贴板 API，不可用时退回隐藏 textarea + execCommand。
         var desktopUrl = (state && typeof state.config_url === "string") ? state.config_url : null;
         // 复制反馈独立于日志复制（copyMsg），只落在本区地址行下方
         var desktopCopyHook = useState("");
