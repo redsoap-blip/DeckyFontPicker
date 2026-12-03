@@ -17,7 +17,7 @@ A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that 
    | Package | Best for | Dependency |
    | --- | --- | --- |
    | `DeckyFontPicker-1.7.0.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
-   | `DeckyFontPicker-1.7.0-lite.zip` | Small archive (~107 KB), self-managed deps | system Python with `fontTools` importable |
+   | `DeckyFontPicker-1.7.0-lite.zip` | Small archive (~136 KB), self-managed deps | system Python with `fontTools` importable |
 
    Lite users install the dependency first (pick one):
 
@@ -106,15 +106,25 @@ DeckyFontPicker/fp/*.py
 
 ### Advanced
 
-- `Font preview samples`: a three-notch slider — 0 off, 1 Compact (a single-line sample per row), 2 Detailed (regular and bold samples); low-memory devices should use Off or Compact. Samples are served as tiny subsets keeping only the glyphs the sample text uses (a few KB), never the whole face. The bold sample in Detailed mode uses the font's real Bold face (fonts without one show the regular weight), matching what Steam actually renders after injection.
+- `Font preview samples` (panel only): a three-notch slider — 0 off, 1 Compact (a single-line sample per row), 2 Latin + CJK two-line samples; low-memory devices should use Off or Compact. The web editor has no such control and always renders two lines. Samples are served as tiny on-demand subsets (a few KB, including the sample text and family-name glyphs), falling back to the whole face only if subsetting fails. Bold samples use the nearest real weight face by CSS weight matching (700 preferred); fonts without a bold face show the regular weight with no synthetic bold, matching Steam's default rendering after injection.
 - `Face cache limit`: byte cap for the extracted-face cache on disk, default 256MB, adjustable 64–1024MB; evicted by most-recent use, and faces required by the current injection are always kept.
 - `Preview cache limit`: disk cache limit for font preview subsets (MB), default 8MB (roughly 700+ previews); adjustable 1–30MB, larger means fewer re-subsets, smaller saves disk.
-- `Expand preview on focus`: when on, focusing a font row expands a large Latin / Chinese / Japanese / Korean sample inside the row. The old three-level control (including the inline layout) has been folded into this single switch; existing settings migrate automatically.
+- `Expand preview on focus`: focusing a font row expands a large Latin / Chinese / Japanese / Korean sample inside the row; always on, no switch.
 - `Disable synthetic bold`: on by default; adds `font-synthesis-weight: none` to the injected rule so fonts without a bold face are no longer emboldened synthetically. Independent of split and always visible.
 - `Split by language`: the master switch described above.
 - `Restore Steam default font`: removes the injection from the three targets and the toasts and clears both slots, without touching any switch. It is the standalone button near the bottom of the panel.
 - `Copy log`: reads the tail of the newest log (up to 200 lines) and puts it on the clipboard for bug reports.
 - A read-only debug-port line: `Debug port <port> · N tabs`, replaced by a red note while the port is not ready. The panel has no CEF toggle — Decky Loader guarantees the port and the plugin only reports its state.
+
+### Desktop editor
+
+- Entry: the local editor address shown in the panel (`http://127.0.0.1:.../config?token=...`). The service binds only to `127.0.0.1` and is reachable from this machine only; click the address to copy it, and Refresh link invalidates the old address and issues a new one.
+- Layout: three columns — Current font and History on the left, the font library in the middle, and the live specimen plus Other settings on the right.
+- Font library: instant search over family names and aliases, sort by time or name, and Latin / Chinese / Japanese / Korean language filters; every row carries two-line samples, and clicking a row switches the live specimen card to that font and enlarges the preview (preview only, no apply).
+- Current font: shows the global font and, with split on, the CJK slot; the "Applied" status sits to the right of the heading.
+- Other settings: Split by language, Disable synthetic bold, Preview cache limit (1–30MB) and Face cache limit (64–1024MB); there is no sample-mode control — samples are always two lines.
+- Live specimen: the card on the right shows regular and bold, Chinese, Japanese and Korean samples.
+- Theme: switch between light, dark and follow-system from the header.
 
 ## Controls
 
