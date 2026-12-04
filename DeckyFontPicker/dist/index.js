@@ -27,6 +27,7 @@
      * @property {boolean} [ja]
      * @property {boolean} [ko]
      * @property {string} [primary]
+     * @property {string} [variant] 样张地区变体 SC/TC/HK/JP/KR（按族名/元数据判定）
      * @property {boolean} [zh_extra]
      * @property {number} [install_mtime]  实际取该族所有 face 的 ctime（inode 变更时间，即文件落盘时间）最小值，秒
      * @property {boolean} [is_system]     仅信息用途，不参与排序
@@ -94,16 +95,17 @@
         "font/ttf": "truetype",
     };
 
-    // 样张文本单一来源(键 exEn/exZh/exJa/exKo = 展开块短样张;prevEn/prevZh = 行内长样张)。
-    // 改任何一条必须 bump 后端缓存键 #pv2(main.py _prepare_preview_face 的 sha1 盐)
-    // 并同步 PREVIEW_SAMPLE_CHARS(main.py:164 附近)字符表。
+    // 样张文本单一来源(键 exEn/exZh/exJa/exKo = 展开块短样张;prevEn/prevZh/prevZhT = 行内长样张)。
+    // 改任何一条必须同步后端缓存键 #pv2 + 地区变体盐，并同步 PREVIEW_SAMPLE_CHARS(charp 表)。
     var SAMPLES = {
         exEn: "The quick brown fox 0123",
         exZh: "永和九年 岁在癸丑 汉字预览",
+        exZhT: "永和九年 歲在癸丑 漢字預覽",
         exJa: "いろはにほへと 漢字カタカナ",
         exKo: "다람쥐 헌 쳇바퀴 한글",
         prevEn: "The quick brown fox jumps over 0123",
-        prevZh: "永和九年 岁在癸丑 汉字预览"
+        prevZh: "永和九年 岁在癸丑 汉字预览",
+        prevZhT: "永和九年 歲在癸丑 漢字預覽"
     };
 
     // DFL.GamepadButton: CANCEL=2(B) / SECONDARY=3(X) / OPTIONS=4(Y)
@@ -717,6 +719,72 @@
         return "latin";
     }
 
+    // 地区变体：优先字体自身声明（后端 variant / 族名 SC·TC·HK·JP·KR），
+    // 再取 lang 标签里唯一地区，最后回退 primaryLang；不看界面语言。
+    var VARIANT_TOKENS = {
+        SC: "SC", CN: "SC", HANS: "SC",
+        TC: "TC", TW: "TC", HANT: "TC",
+        HK: "HK", HC: "HK",
+        JP: "JP", KR: "KR"
+    };
+    function variantOf(font) {
+        var declared = String(font && font.variant || "").toUpperCase();
+        if (["SC", "TC", "HK", "JP", "KR"].indexOf(declared) >= 0) return declared;
+        var toks = String(font && font.family || "").match(/[A-Za-z]+/g) || [];
+        for (var i = toks.length - 1; i >= 0; i--) {
+            var v = VARIANT_TOKENS[toks[i].toUpperCase()];
+            if (v) return v;
+        }
+        var langs = (font && font.langs) || [];
+        var found = {};
+        for (var j = 0; j < langs.length; j++) {
+            var tag = String(langs[j] || "").toLowerCase().replace(/_/g, "-");
+            if (tag === "zh-hk" || tag.indexOf("zh-hk-") === 0 || tag === "zh-mo" || tag.indexOf("zh-mo-") === 0) found.HK = 1;
+            else if (tag === "zh-tw" || tag === "zh-hant" || tag.indexOf("zh-tw-") === 0 || tag.indexOf("zh-hant-") === 0) found.TC = 1;
+            else if (tag === "zh-cn" || tag === "zh-sg" || tag === "zh-hans" || tag === "zh" ||
+                     tag.indexOf("zh-cn-") === 0 || tag.indexOf("zh-sg-") === 0 || tag.indexOf("zh-hans-") === 0) found.SC = 1;
+            else if (tag === "ja" || tag.indexOf("ja-") === 0) found.JP = 1;
+            else if (tag === "ko" || tag.indexOf("ko-") === 0) found.KR = 1;
+        }
+        var keys = Object.keys(found);
+        if (keys.length === 1) return keys[0];
+        var lang = primaryLang(font);
+        if (lang === "zh") return "SC";
+        if (lang === "ja") return "JP";
+        if (lang === "ko") return "KR";
+        return "";
+    }
+    function variantLangOf(font) {
+        var v = variantOf(font);
+        if (v === "TC") return "zh-TW";
+        if (v === "HK") return "zh-HK";
+        if (v === "JP") return "ja";
+        if (v === "KR") return "ko";
+        return "zh-CN";
+    }
+    function cjkSampleOf(font) {
+        var v = variantOf(font);
+        if (v === "TC" || v === "HK") return SAMPLES.prevZhT;
+        if (v === "JP") return SAMPLES.exJa;
+        if (v === "KR") return SAMPLES.exKo;
+        return SAMPLES.prevZh;
+    }
+    // 行内/展开块只显示字体 fontconfig 真正声明的语言；zh_extra 是字符集覆盖启发，
+    // 不等于字体声明中文，不能据此补中文行（日文字体常带汉字而 zh/ja 标记不同）。
+    function hasCjkOf(font) {
+        return !!(font && (font.zh || font.ja || font.ko));
+    }
+    function zhLangOf(font) {
+        var v = variantOf(font);
+        if (v === "TC") return "zh-TW";
+        if (v === "HK") return "zh-HK";
+        return "zh-CN";
+    }
+    function exZhSampleOf(font) {
+        var v = variantOf(font);
+        return (v === "TC" || v === "HK") ? SAMPLES.exZhT : SAMPLES.exZh;
+    }
+
     // DFL 导出缺失时的一次性降级说明（1.4.26 原生上下文菜单方案）：确认菜单走不了 Steam
     // 原生 Menu 时回退自绘 overlay（1.4.25 链路）。bundle 内原本没有现成 log 函数，这里用
     // console.warn 记一次（Steam CEF 控制台 / CDP 可查），只刷一次，避免每次按 A 都刷。
@@ -773,15 +841,14 @@
         } else if (previewLevel === 2) {
             // 第二、三行：西文 + 中日韩（按最终语言选样张；无中日韩字形省掉第三行）
             var latText = SAMPLES.prevEn;
-            var lang = primaryLang(font);
-            var cjkText = lang === "zh" ? SAMPLES.prevZh : lang === "ja" ? SAMPLES.exJa : SAMPLES.exKo;
-            var cjkLang = lang === "zh" ? "zh-CN" : lang;
+            var cjkText = cjkSampleOf(font);
+            var cjkLang = variantLangOf(font);
             if (noGlyph) {
                 // 无样张字形（预期失败）：只保留一行错误文案，避免同一提示重复两行
                 kids.push(h("div", { className: "fp-prev fp-prev-lat", lang: UI_LANG_TAG, style: { "--fp-family": familyCss }, ...loadAttrs }, t("err.noSampleGlyphs", font.family)));
             } else {
                 kids.push(h("div", { className: "fp-prev fp-prev-lat", lang: "en", style: { "--fp-family": familyCss }, ...loadAttrs }, latText));
-                if (lang !== "latin") {
+                if (hasCjkOf(font)) {
                     kids.push(h("div", { className: "fp-prev fp-prev-cjk", lang: cjkLang, style: { "--fp-family": familyCss }, ...loadAttrs }, cjkText));
                 }
             }
@@ -792,9 +859,9 @@
                 h("div", { className: "fp-ex-line fp-ex-lat", lang: "en", style: { "--fp-family": familyCss }, ...loadAttrs },
                     h("span", { className: "fp-ex-label" }, t("exLatin")), SAMPLES.exEn)
             ];
-            if (font.zh || font.zh_extra) {
-                lines.push(h("div", { className: "fp-ex-line", lang: "zh-CN", style: { "--fp-family": familyCss }, ...loadAttrs },
-                    h("span", { className: "fp-ex-label" }, t("exZh")), SAMPLES.exZh));
+            if (font.zh) {
+                lines.push(h("div", { className: "fp-ex-line", lang: zhLangOf(font), style: { "--fp-family": familyCss }, ...loadAttrs },
+                    h("span", { className: "fp-ex-label" }, t("exZh")), exZhSampleOf(font)));
             }
             if (font.ja) {
                 lines.push(h("div", { className: "fp-ex-line", lang: "ja", style: { "--fp-family": familyCss }, ...loadAttrs },
@@ -829,16 +896,16 @@
         // DOM 结构与 class 不变，文案渲染在回退字体上；展开块四语样张不动。
         var noGlyph = !!props.noGlyph;
         var sampleEn = SAMPLES.prevEn;
-        var sampleZh = SAMPLES.prevZh;
+        var sampleZh = hasCjkOf(font) ? cjkSampleOf(font) : SAMPLES.prevZh;
         if (props.previewLevel > 0 && noGlyph) {
             var noGlyphText = t("err.noSampleGlyphs", font.family);
             sampleEn = noGlyphText;
             sampleZh = noGlyphText;
         }
-        var sample = (font.zh || font.zh_extra) ? sampleZh : sampleEn;
+        var sample = hasCjkOf(font) ? sampleZh : sampleEn;
         // 替换文案是 UI 语言：该行 lang 用 UI 语言映射，勿沿用字体能力值
         var sampleLang = (props.previewLevel > 0 && noGlyph) ? UI_LANG_TAG
-            : ((font.zh || font.zh_extra) ? "zh-CN" : "en");
+            : (hasCjkOf(font) ? variantLangOf(font) : "en");
 
         return h(deckyFrontendLib.PanelSectionRow, null,
             h(deckyFrontendLib.ButtonItem, {

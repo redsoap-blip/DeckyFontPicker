@@ -147,11 +147,12 @@ STEAM_UI_FONT = "Motiva Sans"  # Steam 自带 UI 字体（PUA 图标字形在其
 # 只有 @font-face + 127.0.0.1 URL 这种真绑定才生效（当前全局注入已实证）。
 # 子集产物放 CACHE_DIR/preview/ 子目录：主 face 的 9 文件 LRU 只扫 CACHE_DIR 顶层，
 # 不会误删预览子集，预览子集也不占用那 9 个名额。
-# 与前端 dist/index.js 的 SAMPLES 常量互指：改样张文本必须 bump #pv2
-# （_prepare_preview_face 的缓存键盐）并同步本字符表。
+# 与前端 dist/index.js 的 SAMPLES 常量互指：改样张文本必须同步本字符表，
+# 并让预览子集缓存键带上地区变体（_subset_preview_face 的 #pv2#变体 盐）。
 PREVIEW_SAMPLE_CHARS = (
     "The quick brown fox jumps over 0123"
     "永和九年 岁在癸丑 汉字预览"
+    "永和九年 歲在癸丑 漢字預覽"
     "いろはにほへと 漢字カタカナ"
     "다람쥐 헌 쳇바퀴 한글"
 )

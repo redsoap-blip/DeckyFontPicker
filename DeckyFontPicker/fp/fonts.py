@@ -63,6 +63,58 @@ def _primary_lang(family):
     return ""
 
 
+# 地区变体：只用于选择样张字形，不改变列表语言分类。
+# 优先级：族名地区标记 > fontconfig lang 里唯一地区 > 主语言回退。
+# 族名标记和 _primary_lang 一样从后往前找（Noto Sans Mono CJK HK 取 HK）。
+_VARIANT_TOKENS = {
+    "SC": "SC", "CN": "SC", "HANS": "SC",
+    "TC": "TC", "TW": "TC", "HANT": "TC",
+    "HK": "HK", "HC": "HK",
+    "JP": "JP", "KR": "KR",
+}
+_VARIANT_BY_LANG = {"zh": "SC", "ja": "JP", "ko": "KR"}
+
+
+def _lang_variants(langs):
+    found = set()
+    for raw in langs or ():
+        tag = str(raw or "").strip().lower().replace("_", "-")
+        if not tag:
+            continue
+        if tag == "zh-hk" or tag.startswith("zh-hk-") or tag in ("zh-mo",) or tag.startswith("zh-mo-"):
+            found.add("HK")
+        elif tag in ("zh-tw", "zh-hant") or tag.startswith("zh-tw-") or tag.startswith("zh-hant-"):
+            found.add("TC")
+        elif tag in ("zh-cn", "zh-sg", "zh-hans", "zh") or tag.startswith("zh-cn-") \
+                or tag.startswith("zh-sg-") or tag.startswith("zh-hans-"):
+            found.add("SC")
+        elif tag == "ja" or tag.startswith("ja-"):
+            found.add("JP")
+        elif tag == "ko" or tag.startswith("ko-"):
+            found.add("KR")
+    return found
+
+
+def _family_variant(family, entry):
+    for token in reversed(re.findall(r"[A-Za-z]+", family or "")):
+        variant = _VARIANT_TOKENS.get(token.upper())
+        if variant:
+            return variant
+    found = _lang_variants(entry.get("langs"))
+    if len(found) == 1:
+        return next(iter(found))
+    primary = entry.get("primary") or _primary_lang(family)
+    if primary in _VARIANT_BY_LANG:
+        return _VARIANT_BY_LANG[primary]
+    if entry.get("zh"):
+        return "SC"
+    if entry.get("ja"):
+        return "JP"
+    if entry.get("ko"):
+        return "KR"
+    return ""
+
+
 # 「含中文」判定：不是中文主字体（lang 不含 zh），但 charset 与 CJK 统一表意文字
 # 的交集达到这个码位数，才算「字符集里确实带汉字」，避免只带几个汉字就误入。
 ZH_EXTRA_MIN_CHARS = 500
@@ -385,6 +437,9 @@ def list_families(families=None) -> list[dict]:
             item["ko"] = True  # 同上：只在 lang 含韩文时才带
         if entry["primary"]:
             item["primary"] = entry["primary"]  # 族名地区标记给出的主语言（zh / ja / ko）
+        variant = _family_variant(name, entry)
+        if variant:
+            item["variant"] = variant  # 样张地区变体（SC/TC/HK/JP/KR），优先族名地区标记
         if entry["zh_extra"]:
             item["zh_extra"] = True  # 同理：只在命中「含中文」时才带这个键
         # 「最新安装」排序用的字段：

@@ -11,7 +11,8 @@ LATIN_STRIP_RANGES_BASE, MIME_BY_EXT,
                      _PREVIEW_NO_GLYPH_FACES)
 from .util import (_cache_key, _elapsed_ms, _helper, _human_size, _run, _system_python,
                    _touch, log)
-from .fonts import _face_score, _family_map, _parse_charset, _pick_faces, _strip_variant
+from .fonts import (_face_score, _family_map, _family_variant, _parse_charset, _pick_faces,
+                    _strip_variant)
 from .state import _face_cache_mb_of, _preview_cache_mb_of, read_state
 
 
@@ -441,11 +442,12 @@ def _target_preview_weight(weights, target):
     return max(weights)
 
 
-def _subset_preview_face(face, family):
-    # 子集缓存键只取决于 face 文件+字符集，与注册 weight 无关；不同面文件/实例键天然不同，
-    # regular 既有键盐 #pv2 直接复用（旧缓存照常命中）。
+def _subset_preview_face(face, family, variant=""):
+    # 子集缓存键 = face 文件 + 实例 + 文本盐 + 地区变体。变体必须进键：
+    # 同一 face 文件可能以 SC/TC/HK 等族名暴露，简繁样张字形不能互相复用。
+    key_salt = "#pv2" + ("#" + variant if variant else "")
     key = hashlib.sha1(
-        (face["file"] + "#" + str(face["index"]) + "#pv2").encode("utf-8")
+        (face["file"] + "#" + str(face["index"]) + key_salt).encode("utf-8")
     ).hexdigest()[:20]
     d = _preview_cache_dir()
     os.makedirs(d, exist_ok=True)
@@ -483,6 +485,7 @@ def _prepare_preview_faces(family):
     entry = _family_map().get(family)
     if entry is None:
         return None
+    variant = _family_variant(family, entry)
     choices = _preview_upright_faces(entry)
     if not choices:
         return None
@@ -511,7 +514,7 @@ def _prepare_preview_faces(family):
             log(f"预期失败：字体 {family!r} 的字重 {weight} 面不含样张字符，跳过")
             continue
         try:
-            pair = _subset_preview_face(face, family)
+            pair = _subset_preview_face(face, family, variant)
         except Exception as exc:
             if face is base:
                 raise

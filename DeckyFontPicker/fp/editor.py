@@ -517,11 +517,12 @@ _EDITOR_HTML = r"""<!doctype html>
     position: relative;
     z-index: 20;
     display: grid;
-    grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
+    /* 与 .layout 三栏轨道/间距完全一致：设置条左右边界对齐字体库 */
+    grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr) minmax(15rem, 21rem);
     grid-template-areas:
-      "brand status actions"
+      "brand tune actions"
       "env env env";
-    gap: 0.375rem 1.25rem;
+    gap: 0.375rem var(--gap);
     align-items: center;
     padding: 0.625rem clamp(1rem, 3vw, 2.5rem);
     border-block-end: 1px solid var(--line);
@@ -570,14 +571,104 @@ _EDITOR_HTML = r"""<!doctype html>
     text-wrap: balance;
   }
 
-  /* 顶栏中段：状态带（当前字体的应用状态） */
-  .masthead__status {
-    grid-area: status;
+  /* 顶栏中段：横向设置条（原右栏「其他设置」整体搬来） */
+  .masthead__tune {
+    grid-area: tune;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.9rem;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    padding: 0.35rem 0.6rem;
+    border: 1px solid var(--line);
+    border-radius: 0.375rem;
+    background: var(--paper-2);
+  }
+  .tune-toggles {
     display: grid;
-    gap: 0.1875rem;
+    gap: 0.15rem;
+    flex: 0 0 auto;
     align-content: center;
+  }
+  .tune-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex: 0 0 auto;
     min-inline-size: 0;
   }
+  .tune-toggle input[type="checkbox"] {
+    inline-size: 1rem;
+    block-size: 1rem;
+    margin: 0;
+    accent-color: var(--accent);
+    flex: 0 0 auto;
+  }
+  .tune-toggle label {
+    font-size: 0.78rem;
+    font-weight: 650;
+    color: var(--ink);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .tune-field {
+    display: grid;
+    gap: 0.18rem;
+    flex: 1 1 11rem;
+    min-inline-size: 9rem;
+    max-inline-size: 18rem;
+  }
+  .tune-field--face { flex-basis: 14rem; max-inline-size: 22rem; }
+  .tune-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.15rem 0.5rem;
+    min-inline-size: 0;
+  }
+  .tune-head > label {
+    font-size: 0.7rem;
+    font-weight: 650;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .tune-head .scale {
+    font-family: var(--font-mono);
+    font-size: 0.625rem;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .tune-range {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-inline-size: 0;
+  }
+  .tune-range input[type="range"] {
+    flex: 1 1 auto;
+    inline-size: auto;
+    min-inline-size: 4.5rem;
+    block-size: 1.75rem;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+  .tune-range output {
+    flex: 0 0 auto;
+    min-inline-size: 4.5ch;
+    font-size: 0.75rem;
+  }
+  .tune-clear {
+    flex: 0 0 auto;
+    min-block-size: 1.75rem;
+    padding: 0.2rem 0.5rem;
+    font-size: 0.72rem;
+    white-space: nowrap;
+  }
+  .tune-field .tune-msg { margin: 0; font-size: 0.7rem; line-height: 1.35; }
+  .masthead__tune #status,
+  .masthead__tune #errbox { flex-basis: 100%; }
   .strip {
     display: flex;
     flex-wrap: wrap;
@@ -670,11 +761,12 @@ _EDITOR_HTML = r"""<!doctype html>
   .theme__btn:hover { background: var(--accent-soft); color: var(--accent); }
   .theme__btn:active { background: var(--accent); color: var(--on-accent); }
   .theme__btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -0.125rem; background: transparent; color: var(--ink); }
-  .theme__btn[aria-checked="true"] { background: var(--ink); color: var(--paper); }
-  .theme__btn[aria-checked="true"]:hover { background: var(--ink); color: var(--paper); }
-  .theme__btn[aria-checked="true"]:active { background: var(--ink); color: var(--paper); }
-  .theme__btn[aria-checked="true"]:focus-visible { background: var(--ink); color: var(--paper); }
   .theme__btn svg { inline-size: 0.9375rem; block-size: 0.9375rem; }
+  /* 单按钮循环：只显示当前模式的图形 */
+  .theme__icon { display: none; }
+  .theme__btn[data-theme-choice="light"] .theme__icon--light,
+  .theme__btn[data-theme-choice="dark"] .theme__icon--dark,
+  .theme__btn[data-theme-choice="auto"] .theme__icon--auto { display: block; }
 
   /* 顶栏环境信息：常显一行小字（不折叠、不浮层） */
   .env {
@@ -715,17 +807,20 @@ _EDITOR_HTML = r"""<!doctype html>
     scrollbar-width: thin;
     padding-inline-end: 0.25rem;
   }
-  .column--left { grid-area: left; }
+  /* 左栏移除历史列表后只剩全局字体卡：顶部收口，不再预留滚动条槽 */
+  .column--left { grid-area: left; align-content: start; scrollbar-gutter: auto; }
   .panel--library { grid-area: library; }
-  .column--right { grid-area: right; }
+  .column--right { grid-area: right; align-content: start; scrollbar-gutter: auto; }
 
   @media (min-width: 90rem) {
     .layout { grid-template-columns: 17rem minmax(0, 1fr) 23rem; }
+    .masthead { grid-template-columns: 17rem minmax(0, 1fr) 23rem; }
   }
 
   /* 中等宽度：收窄两侧栏，避免中栏字体库被挤成窄条 */
   @media (max-width: 60rem) {
     .layout { grid-template-columns: minmax(10.5rem, 14rem) minmax(0, 1fr) minmax(12.5rem, 17rem); }
+    .masthead { grid-template-columns: minmax(10.5rem, 14rem) minmax(0, 1fr) minmax(12.5rem, 17rem); }
   }
 
   @media (max-width: 52rem) {
@@ -736,6 +831,15 @@ _EDITOR_HTML = r"""<!doctype html>
       align-content: start;
       overflow-y: auto;
     }
+    .masthead {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas:
+        "brand"
+        "tune"
+        "actions"
+        "env";
+    }
+    .masthead__actions { justify-content: flex-start; }
     .column { overflow: visible; padding-inline-end: 0; }
     .panel--library { block-size: auto; }
     .fam-list { max-block-size: 24rem; }
@@ -759,7 +863,7 @@ _EDITOR_HTML = r"""<!doctype html>
     padding-block-end: 0.625rem;
     border-block-end: 1px solid var(--line);
   }
-  /* 「当前字体」标题行：应用状态贴右缘、同一行垂直居中；标题不压缩/不截断 */
+  /* 「全局字体」标题行：应用状态贴右缘、同一行垂直居中；标题不压缩/不截断 */
   .panel__head--now { align-items: center; }
   .panel__head--now #nowTitle { flex: 0 0 auto; white-space: nowrap; }
   .strip--now { flex: 0 0 auto; flex-wrap: nowrap; margin-inline-start: auto; }
@@ -843,7 +947,6 @@ _EDITOR_HTML = r"""<!doctype html>
   }
   .hint.err { color: var(--err); font-weight: 600; }
   #faceCacheMsg:empty { display: none; }
-  .cache-clear-row { margin-top: 0.5rem; }
 
   /* ────────── 按钮通用 ────────── */
   button {
@@ -914,7 +1017,14 @@ _EDITOR_HTML = r"""<!doctype html>
     margin-block-start: 0.25rem;
     padding-block: 0.125rem;
   }
-  .langbar { display: flex; align-items: center; gap: 0.375rem; margin-inline-start: auto; }
+  .langbar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    margin-inline-start: auto;
+  }
   .langpill {
     padding: 0.25rem 0.5rem;
     border: 1px solid var(--control-line);
@@ -1216,33 +1326,6 @@ _EDITOR_HTML = r"""<!doctype html>
     overflow-wrap: anywhere;
   }
 
-  /* ────────── 历史 ────────── */
-  .history-list {
-    display: grid;
-    grid-auto-rows: max-content;
-    gap: 0;
-    margin: 0 0 0.75rem;
-    padding: 0;
-    list-style: none;
-    border-block-start: 1px solid var(--line);
-  }
-  .history-list li { min-inline-size: 0; }
-  /* 历史行完全复用字体库行成分（星标 / 自身字体族名 / 标签 / 设西文·设中日韩），
-     左栏较窄，标签与操作按钮排到第二行 */
-  .fam-row--history {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas:
-      "star name name"
-      "tags tags actions";
-    gap: 0.25rem 0.5rem;
-    min-block-size: 2.5rem;
-    padding: 0.4375rem 0.5rem;
-  }
-  .fam-row--history .star { grid-area: star; }
-  .fam-row--history .fam-name { grid-area: name; }
-  .fam-row--history .fam-tags { grid-area: tags; justify-content: flex-start; flex-wrap: wrap; }
-  .fam-row--history .fam-actions { grid-area: actions; }
-
   /* 三栏窄宽度（约 1020）：字体库行动作加宽后单行放不下，标签与按钮换到第二行，
      族名独占第一行剩余宽度，避免横向溢出。带样张的行三行结构固定，不参与此换行。 */
   @media (min-width: 52.0625rem) and (max-width: 64rem) {
@@ -1319,18 +1402,6 @@ _EDITOR_HTML = r"""<!doctype html>
     }
   }
 
-  /* ────────── 窄屏：状态带换到标题下方一行，标题与动作互不挤压 ────────── */
-  @media (max-width: 72rem) {
-    .masthead {
-      grid-template-columns: minmax(0, 1fr) auto;
-      grid-template-areas:
-        "brand actions"
-        "status status"
-        "env env";
-    }
-    .masthead__actions { gap: 0.5rem; }
-  }
-
   /* ────────── 矮窗口：压缩顶栏与内边距，三栏仍在一屏内可用 ────────── */
   @media (max-height: 40rem) {
     .masthead { padding-block: 0.4375rem; gap: 0.25rem 1rem; }
@@ -1353,15 +1424,6 @@ _EDITOR_HTML = r"""<!doctype html>
   }
 
   @media (max-width: 40rem) {
-    .masthead {
-      grid-template-columns: minmax(0, 1fr);
-      grid-template-areas:
-        "brand"
-        "actions"
-        "status"
-        "env";
-    }
-    .masthead__actions { justify-content: flex-start; }
     .brand__mark { inline-size: 2.5rem; block-size: 2.5rem; font-size: 1.25rem; }
     .fam-row { grid-template-columns: auto minmax(0, 1fr) auto; }
     .fam-actions { grid-column: 2 / -1; justify-content: flex-end; padding-block-start: 0.25rem; }
@@ -1378,20 +1440,50 @@ _EDITOR_HTML = r"""<!doctype html>
       <h1>字体工作台</h1>
     </div>
   </div>
-  <div class="masthead__status">
+  <div class="masthead__tune" aria-label="其他设置">
+    <h2 id="otherTitle" class="sr-only">其他设置</h2>
+    <div class="tune-toggles">
+      <div class="tune-toggle">
+        <input type="checkbox" id="ctlSplit">
+        <label for="ctlSplit">按语言注入</label>
+      </div>
+      <div class="tune-toggle">
+        <input type="checkbox" id="ctlSynth">
+        <label for="ctlSynth">不使用合成加粗</label>
+      </div>
+    </div>
+    <div class="tune-field">
+      <div class="tune-head">
+        <label for="ctlPvCache">样张缓存上限 <span class="scale">MB</span></label>
+      </div>
+      <div class="tune-range">
+        <input type="range" id="ctlPvCache" min="1" max="30" step="1" value="8"
+               aria-valuetext="8 MB">
+        <output id="ctlPvCacheOut" for="ctlPvCache">8 MB</output>
+      </div>
+    </div>
+    <div class="tune-field tune-field--face">
+      <div class="tune-head">
+        <label for="faceCache">字体缓存上限 <span class="scale">MB</span></label>
+        <button type="button" id="clearFaceCache" class="ghost tune-clear">清除字体缓存</button>
+      </div>
+      <div class="tune-range">
+        <input type="range" id="faceCache" min="64" max="1024" step="1" value="256"
+               aria-valuetext="256 MB">
+        <output id="faceCacheOut" for="faceCache">256 MB</output>
+      </div>
+      <p class="hint tune-msg" id="faceCacheMsg"></p>
+    </div>
     <p id="status" role="status" aria-live="polite"></p>
     <p id="errbox" role="alert"></p>
   </div>
   <div class="masthead__actions">
-    <div class="theme" role="radiogroup" aria-label="主题">
-      <button type="button" class="theme__btn" data-theme-choice="light" role="radio" aria-checked="false" title="浅色" aria-label="浅色主题">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>
-      </button>
-      <button type="button" class="theme__btn" data-theme-choice="dark" role="radio" aria-checked="false" title="深色" aria-label="深色主题">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a7 7 0 1 0 10.5 10.5Z"/></svg>
-      </button>
-      <button type="button" class="theme__btn" data-theme-choice="auto" role="radio" aria-checked="false" title="跟随系统" aria-label="跟随系统主题">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16" stroke-linecap="round"/><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor" stroke="none"/></svg>
+    <div class="theme">
+      <button type="button" id="themeBtn" class="theme__btn" data-theme-choice="auto"
+              title="主题：跟随系统；点击切换到亮色" aria-label="主题：跟随系统；点击切换到亮色">
+        <svg class="theme__icon theme__icon--light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>
+        <svg class="theme__icon theme__icon--dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a7 7 0 1 0 10.5 10.5Z"/></svg>
+        <svg class="theme__icon theme__icon--auto" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16" stroke-linecap="round"/><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor" stroke="none"/></svg>
       </button>
     </div>
   </div>
@@ -1402,14 +1494,14 @@ _EDITOR_HTML = r"""<!doctype html>
   <aside class="column column--left">
     <section class="panel" aria-labelledby="nowTitle">
       <div class="panel__head panel__head--now">
-        <h2 id="nowTitle">当前字体</h2>
+        <h2 id="nowTitle">全局字体</h2>
         <ul class="strip strip--now" aria-label="运行状态">
           <li class="strip__item" title="当前字体的应用状态"><span class="strip__dot" id="stripDot" data-state="idle" aria-hidden="true"></span><span id="stripState">读取中…</span></li>
         </ul>
       </div>
       <div class="slots">
         <div class="slot">
-          <p class="slot__label" id="latinLabel">全局字体</p>
+          <p class="slot__label" id="latinLabel" hidden>西文槽</p>
           <p class="slot__value" id="latinVal">读取中…</p>
         </div>
         <div class="slot" id="cjkSlot" hidden>
@@ -1419,17 +1511,8 @@ _EDITOR_HTML = r"""<!doctype html>
       </div>
       <div class="actions now-actions">
         <button type="button" id="reapplyBtn">重新注入</button>
-        <button type="button" id="resetBtn" class="ghost">恢复默认</button>
+        <button type="button" id="resetBtn" class="ghost">清空注入</button>
       </div>
-    </section>
-
-    <section class="panel" aria-labelledby="historyTitle">
-      <div class="panel__head">
-        <h2 id="historyTitle">使用历史</h2>
-      </div>
-      <ol id="historyList" class="history-list"></ol>
-      <p class="hint" id="historyEmpty">暂无使用记录</p>
-      <button type="button" id="clearHistory" class="ghost">清空历史记录</button>
     </section>
   </aside>
 
@@ -1447,11 +1530,12 @@ _EDITOR_HTML = r"""<!doctype html>
           <option value="time" selected>按时间</option>
           <option value="name">按名称</option>
         </select>
-        <div class="langbar" id="famLang" role="group" aria-label="语言筛选">
-          <button type="button" class="langpill is-active" data-lang="latin">西文</button>
-          <button type="button" class="langpill" data-lang="zh">中文</button>
-          <button type="button" class="langpill" data-lang="ja">日文</button>
-          <button type="button" class="langpill" data-lang="ko">韩文</button>
+        <div class="langbar" id="famLang" role="group" aria-label="筛选分类">
+          <button type="button" class="langpill is-active" data-lang="all">全部</button>
+          <button type="button" class="langpill" data-lang="history">历史</button>
+          <button type="button" class="langpill" data-lang="favorites">收藏</button>
+          <button type="button" class="langpill" data-lang="latin">西文</button>
+          <button type="button" class="langpill" data-lang="cjk">CJK</button>
         </div>
       </div>
     </div>
@@ -1474,53 +1558,17 @@ _EDITOR_HTML = r"""<!doctype html>
         </div>
       </div>
     </section>
-
-    <section class="panel panel--tune" aria-labelledby="otherTitle">
-      <div class="panel__head">
-        <h2 id="otherTitle">其他设置</h2>
-      </div>
-
-      <div class="ctl">
-        <input type="checkbox" id="ctlSplit">
-        <label for="ctlSplit"><strong>按语言注入</strong></label>
-      </div>
-      <div class="ctl">
-        <input type="checkbox" id="ctlSynth">
-        <label for="ctlSynth"><strong>不使用合成加粗</strong></label>
-      </div>
-
-      <div class="field">
-        <label for="ctlPvCache">样张缓存上限 <span class="scale">MB</span></label>
-        <div class="range-row">
-          <input type="range" id="ctlPvCache" min="1" max="30" step="1" value="8"
-                 aria-valuetext="8 MB">
-          <output id="ctlPvCacheOut" for="ctlPvCache">8 MB</output>
-        </div>
-      </div>
-
-      <div class="field">
-        <label for="faceCache">字体缓存上限 <span class="scale">MB</span></label>
-        <div class="range-row">
-          <input type="range" id="faceCache" min="64" max="1024" step="1" value="256"
-                 aria-valuetext="256 MB">
-          <output id="faceCacheOut" for="faceCache">256 MB</output>
-        </div>
-        <div class="actions cache-clear-row">
-          <button type="button" id="clearFaceCache" class="ghost">清除字体缓存</button>
-        </div>
-        <p class="hint" id="faceCacheMsg"></p>
-      </div>
-    </section>
   </aside>
 </main>
 
 <dialog id="resetDlg" closedby="any" aria-labelledby="resetDlgTitle">
   <div class="picker__head">
-    <h2 id="resetDlgTitle">恢复 Steam 默认字体？</h2>
+    <h2 id="resetDlgTitle">清空当前注入？</h2>
   </div>
   <div class="picker__body">
+    <p class="hint">将取消当前字体注入，不再套用任何字体；开关、缓存设置、收藏与使用历史不受影响。</p>
     <div class="actions">
-      <button type="button" id="resetConfirm" class="danger">确定</button>
+      <button type="button" id="resetConfirm" class="danger">清空注入</button>
       <button type="button" id="resetCancel" class="ghost">取消</button>
     </div>
   </div>
@@ -1536,7 +1584,7 @@ _EDITOR_HTML = r"""<!doctype html>
   var pvKey = null;      // 预览卡当前已加载的 family（避免重复加载）
   var pvPick = null;     // 字体库点选的预览 family（null = 跟随当前注入）
   var famSort = "time";  // 字体库排序：time = 安装时间新→旧（与插件面板一致） | name = 后端默认序
-  var famLang = "latin";  // 语言筛选：与面板语言胶囊一致，单选、默认西文
+  var famLang = "all";  // 筛选分类：all/history/favorites/latin/cjk，单选、默认全部
   var famRowMap = {};    // family → 列表行元素（点选高亮，不重建 DOM）
   var PV_FAMILY = "fpEditorPreview";  // FontFace 注册族名前缀（页面私有 + 序号去重）
   var pvFaceSeq = 0;
@@ -1552,6 +1600,7 @@ _EDITOR_HTML = r"""<!doctype html>
   // 样张文本与面板 SAMPLES 同源（改样张必须同步后端 _prepare_preview_face 的盐）
   var SAMPLE_EN = "The quick brown fox jumps over 0123";
   var SAMPLE_ZH = "永和九年 岁在癸丑 汉字预览";
+  var SAMPLE_ZH_T = "永和九年 歲在癸丑 漢字預覽";
   var SAMPLE_JA = "いろはにほへと 漢字カタカナ";
   var SAMPLE_KO = "다람쥐 헌 쳇바퀴 한글";
   // mime → FontFace source 的 format 提示（面板 MIME_FORMAT 同款映射）
@@ -1573,17 +1622,23 @@ _EDITOR_HTML = r"""<!doctype html>
   function setStatus(text) { el("status").textContent = text || ""; }
   function setErr(text) { el("errbox").textContent = text || ""; if (text) setStatus(""); }
 
-  // ---- 主题三态：light / dark / auto（移除 data-theme 即跟随系统），localStorage 持久化 ----
+  // ---- 主题单按钮循环：light → dark → auto → light；localStorage 持久化 ----
   var THEME_KEY = "fp-editor-theme";
-  function themeButtons() { return [].slice.call(document.querySelectorAll(".theme__btn")); }
+  var THEME_ORDER = ["light", "dark", "auto"];
+  var THEME_LABELS = { light: "亮色", dark: "暗色", auto: "跟随系统" };
   function applyTheme(choice, persist) {
+    if (THEME_ORDER.indexOf(choice) < 0) choice = "auto";
     var root = document.documentElement;
     if (choice === "light" || choice === "dark") root.setAttribute("data-theme", choice);
     else root.removeAttribute("data-theme");
-    var btns = themeButtons();
-    for (var i = 0; i < btns.length; i++) {
-      btns[i].setAttribute("aria-checked",
-        btns[i].getAttribute("data-theme-choice") === choice ? "true" : "false");
+    root.setAttribute("data-theme-choice", choice);
+    var btn = el("themeBtn");
+    if (btn) {
+      btn.setAttribute("data-theme-choice", choice);
+      var next = THEME_ORDER[(THEME_ORDER.indexOf(choice) + 1) % THEME_ORDER.length];
+      var text = "主题：" + THEME_LABELS[choice] + "；点击切换到" + THEME_LABELS[next];
+      btn.title = text;
+      btn.setAttribute("aria-label", text);
     }
     if (persist) {
       try { localStorage.setItem(THEME_KEY, choice); } catch (e) { /* 隐私模式忽略 */ }
@@ -1591,7 +1646,7 @@ _EDITOR_HTML = r"""<!doctype html>
   }
   var savedTheme = "auto";
   try { savedTheme = localStorage.getItem(THEME_KEY) || "auto"; } catch (e) { /* ignore */ }
-  if (savedTheme !== "light" && savedTheme !== "dark") savedTheme = "auto";
+  if (THEME_ORDER.indexOf(savedTheme) < 0) savedTheme = "auto";
   applyTheme(savedTheme, false);
   function absUrl(url) {
     // D6：预览字体 URL 一律相对路径（页面同源，不写死 host，换端口无需改页面）
@@ -1617,6 +1672,54 @@ _EDITOR_HTML = r"""<!doctype html>
     if (item && item.ja) return "ja";
     if (item && item.ko) return "ko";
     return "latin";
+  }
+  // 地区变体：优先取字体自身声明（后端 variant / 族名 SC·TC·HK·JP·KR），
+  // 再取 lang 标签里唯一地区，最后才回退语言分类；不看界面语言。
+  var VARIANT_TOKENS = {
+    SC: "SC", CN: "SC", HANS: "SC",
+    TC: "TC", TW: "TC", HANT: "TC",
+    HK: "HK", HC: "HK",
+    JP: "JP", KR: "KR"
+  };
+  function variantOf(item) {
+    var declared = String(item && item.variant || "").toUpperCase();
+    if (["SC", "TC", "HK", "JP", "KR"].indexOf(declared) >= 0) return declared;
+    var toks = String(item && item.family || "").match(/[A-Za-z]+/g) || [];
+    for (var i = toks.length - 1; i >= 0; i--) {
+      var v = VARIANT_TOKENS[toks[i].toUpperCase()];
+      if (v) return v;
+    }
+    var langs = (item && item.langs) || [];
+    var found = {};
+    for (var j = 0; j < langs.length; j++) {
+      var tag = String(langs[j] || "").toLowerCase().replace(/_/g, "-");
+      if (tag === "zh-hk" || tag.indexOf("zh-hk-") === 0 || tag === "zh-mo" || tag.indexOf("zh-mo-") === 0) found.HK = 1;
+      else if (tag === "zh-tw" || tag === "zh-hant" || tag.indexOf("zh-tw-") === 0 || tag.indexOf("zh-hant-") === 0) found.TC = 1;
+      else if (tag === "zh-cn" || tag === "zh-sg" || tag === "zh-hans" || tag === "zh" ||
+               tag.indexOf("zh-cn-") === 0 || tag.indexOf("zh-sg-") === 0 || tag.indexOf("zh-hans-") === 0) found.SC = 1;
+      else if (tag === "ja" || tag.indexOf("ja-") === 0) found.JP = 1;
+      else if (tag === "ko" || tag.indexOf("ko-") === 0) found.KR = 1;
+    }
+    var keys = Object.keys(found);
+    if (keys.length === 1) return keys[0];
+    var lang = primaryLangOf(item);
+    if (lang === "zh") return "SC";
+    if (lang === "ja") return "JP";
+    if (lang === "ko") return "KR";
+    return "";
+  }
+  function variantLangOf(item) {
+    var v = variantOf(item);
+    if (v === "TC") return "zh-TW";
+    if (v === "HK") return "zh-HK";
+    if (v === "JP") return "ja";
+    if (v === "KR") return "ko";
+    return "zh-CN";
+  }
+  // 只按 fontconfig 真正声明的语言显示中日韩样张行；zh_extra 只是字符集覆盖启发，
+  // 不能据此给日/韩字体补中文行。
+  function hasCjkOf(item) {
+    return !!(item && (item.zh || item.ja || item.ko));
   }
   // 字体库排序：按安装时间（install_mtime 为字体文件落盘 ctime，新→旧）
   function sortFamilies(list) {
@@ -1720,7 +1823,8 @@ _EDITOR_HTML = r"""<!doctype html>
     el("cjkVal").textContent = data.family_cjk || "跟随系统";
     // 关闭「按语言注入」时只有一个全局字体槽（全部语言共用）；开启时才是西文槽 + 中日韩槽
     el("cjkSlot").hidden = !data.cjk_split;
-    el("latinLabel").textContent = data.cjk_split ? "西文槽" : "全局字体";
+    // 未分槽时标题已经是「全局字体」，不再重复显示槽位小字；分槽时保留「西文槽」区分
+    el("latinLabel").hidden = !data.cjk_split;
     // face 缓存滑块同步（不拉回正在拖动的控件；失败回滚时 force 强制同步）
     var slider = el("faceCache");
     if (force || document.activeElement !== slider) {
@@ -1739,36 +1843,8 @@ _EDITOR_HTML = r"""<!doctype html>
       el("ctlPvCache").value = String(pvMb);
       syncPvSlider(pvMb);
     }
-    renderHistory(data);
     renderFamList();
     renderPreview(data);
-  }
-
-  function renderHistory(data) {
-    var list = el("historyList");
-    list.textContent = "";
-    var history = data.history || [];
-    var fams = data.families || [];
-    var favorites = data.favorites || [];
-    var marked = pvPick || data.family;
-    for (var i = 0; i < history.length; i++) {
-      (function (family) {
-        var meta = null;
-        for (var j = 0; j < fams.length; j++) {
-          if (fams[j].family === family) { meta = fams[j]; break; }
-        }
-        // 与字体库完全一致：点行只切右侧预览，星标/设西文/设中日韩 走行内按钮
-        var row = famRow(meta || { family: family }, favorites,
-                         data.family, data.family_cjk, family === marked);
-        row.classList.add("fam-row--history");
-        row.removeAttribute("role");  // 外层 li 已是 listitem
-        var li = node("li");
-        li.appendChild(row);
-        list.appendChild(li);
-      })(history[i]);
-    }
-    el("historyEmpty").hidden = history.length > 0;
-    el("clearHistory").disabled = history.length === 0;
   }
 
   // 点选列表字体 → 右侧样张切到该字体（不改注入，仅预览）
@@ -1866,13 +1942,14 @@ _EDITOR_HTML = r"""<!doctype html>
     pumpSampleQueue();
   }
 
-  // 中日韩样张：优先该字体声明支持的文字，都没有时用中文样张（浏览器逐字回退）
+  // 中日韩样张：按字体地区变体取文本；SC/HK/TC/JP/KR 分别命中，
+  // 繁体与香港都用繁体字样张，不再统一用简体。
   function cjkSampleOf(item) {
-    var lang = primaryLangOf(item);
-    if (lang === "zh") return SAMPLE_ZH;
-    if (lang === "ja") return SAMPLE_JA;
-    if (lang === "ko") return SAMPLE_KO;
-    return "";
+    var v = variantOf(item);
+    if (v === "TC" || v === "HK") return SAMPLE_ZH_T;
+    if (v === "JP") return SAMPLE_JA;
+    if (v === "KR") return SAMPLE_KO;
+    return SAMPLE_ZH;
   }
 
   // 行壳：虚拟列表复用同一批节点，只在绑定到不同字体或状态变化时重建内容
@@ -1961,10 +2038,11 @@ _EDITOR_HTML = r"""<!doctype html>
     latin.style.fontFamily = cssFamily(item.family);
     samples.appendChild(latin);
     var cjk = null;
-    if (primaryLangOf(item) !== "latin") {
+    if (hasCjkOf(item)) {
       cjk = node("span", "fam-sample fam-sample--cjk");
       var cjkText = node("span", "fam-sample__text", cjkSampleOf(item));
       cjkText.setAttribute("aria-hidden", "true");
+      cjk.setAttribute("lang", variantLangOf(item));
       cjk.style.fontFamily = cssFamily(item.family);
       cjk.appendChild(cjkText);
       cjk.appendChild(tags);
@@ -2025,17 +2103,31 @@ _EDITOR_HTML = r"""<!doctype html>
     return (fs > 0 ? fs : 16) * 20;
   }
 
-  // 用一条隐藏探针行实测当前宽度下的行高（同语言行结构一致，全列表复用）
+  // 用隐藏探针行实测当前宽度下的行高。全部/收藏/历史是混合集合：
+  // 西文行只有西文样张（两行），CJK 行多一条中日韩样张（三行）。
+  // 必须同时量两种结构取最大高度，否则会拿西文行高去套 CJK 行，
+  // 第三行文字会越过固定行高和行底边框，出现分割线横穿文字。
   function measureFamRowH(colW) {
     var track = famTrackEl();
-    var probe = makeFamRowShell(true);
-    probe.style.cssText = "position:absolute;visibility:hidden;left:0;top:0;width:" + colW + "px";
-    fillFamRow(probe, famItems[0], latest.favorites || [], latest.family, latest.family_cjk,
-               false, true, true);
-    track.appendChild(probe);
-    var h = probe.getBoundingClientRect().height;
-    track.removeChild(probe);
-    return h;
+    var probes = famItems.length ? [famItems[0]] : [];
+    for (var i = 0; i < famItems.length; i++) {
+      if (primaryLangOf(famItems[i]) !== "latin") {
+        if (probes[0] !== famItems[i]) probes.push(famItems[i]);
+        break;
+      }
+    }
+    var maxH = 0;
+    for (var j = 0; j < probes.length; j++) {
+      var probe = makeFamRowShell(true);
+      probe.style.cssText = "position:absolute;visibility:hidden;left:0;top:0;width:" + colW + "px";
+      fillFamRow(probe, probes[j], latest.favorites || [], latest.family, latest.family_cjk,
+                 false, true, true);
+      track.appendChild(probe);
+      var h = probe.getBoundingClientRect().height;
+      track.removeChild(probe);
+      if (h > maxH) maxH = h;
+    }
+    return maxH;
   }
 
   function scheduleFamWindow() {
@@ -2062,7 +2154,9 @@ _EDITOR_HTML = r"""<!doctype html>
     var w = listEl.clientWidth;
     if (w <= 0) return;  // 面板尚未布局，等 ResizeObserver 再来
     var n = famItems.length;
-    var type = famLang === "latin" ? "latin" : "cjk";
+    // 行结构类型：latin=仅西文两行；cjk=三行；mixed=两者混排（全部/历史/收藏）
+    var type = famLang === "latin" ? "latin" :
+               (famLang === "cjk" ? "cjk" : "mixed");
     // 宽度/类型变化，或上次在 0 结果时把行高缓存成了 0（n>0 仍为 0）时重测；
     // 否则同语言从“0 结果”再搜到结果会一直按 0 行高渲染，列表空白。
     if (w !== famMetrics.w || type !== famMetrics.type || (n > 0 && famMetrics.rowH <= 0)) {
@@ -2152,9 +2246,27 @@ _EDITOR_HTML = r"""<!doctype html>
   function renderFamList() {
     if (!latest) return;
     var listEl = el("famList");
-    var families = sortFamilies(latest.families || []).filter(function (item) {
-      return primaryLangOf(item) === famLang;
-    });
+    var all = latest.families || [];
+    var families;
+    if (famLang === "all") {
+      families = sortFamilies(all);
+    } else if (famLang === "history" || famLang === "favorites") {
+      // 收藏/历史是真实 state 集合：收藏来自行内星标（toggle_favorite），历史来自 set_font 记账
+      var allowed = Object.create(null);
+      var source = famLang === "history" ? (latest.history || []) : (latest.favorites || []);
+      for (var s = 0; s < source.length; s++) allowed[source[s]] = true;
+      families = sortFamilies(all.filter(function (item) { return !!allowed[item.family]; }));
+    } else if (famLang === "cjk") {
+      // 入口合并为一个 CJK，但底层仍按 primaryLangOf 的 zh/ja/ko 三语判定
+      families = sortFamilies(all.filter(function (item) {
+        var lang = primaryLangOf(item);
+        return lang === "zh" || lang === "ja" || lang === "ko";
+      }));
+    } else {
+      families = sortFamilies(all.filter(function (item) {
+        return primaryLangOf(item) === famLang;
+      }));
+    }
     var q = el("search").value.trim();
     famItems = [];
     for (var i = 0; i < families.length; i++) {
@@ -2199,9 +2311,24 @@ _EDITOR_HTML = r"""<!doctype html>
     });
   }
 
-  function pvSamples() {
+  function famItemOf(family) {
+    for (var i = 0; i < famItems.length; i++) {
+      if (famItems[i].family === family) return famItems[i];
+    }
+    return null;
+  }
+  function cjkSampleForFamily(family) {
+    var item = famItemOf(family);
+    return item ? cjkSampleOf(item) : cjkSampleOf({ family: family });
+  }
+  function variantLangForFamily(family) {
+    var item = famItemOf(family);
+    return variantLangOf(item || { family: family });
+  }
+  function pvSamples(family) {
     el("pvLine400").textContent = SAMPLE_EN;
-    el("pvLine700").textContent = SAMPLE_ZH;
+    el("pvLine700").textContent = family ? cjkSampleForFamily(family) : SAMPLE_ZH;
+    el("pvLine700").setAttribute("lang", family ? variantLangForFamily(family) : "zh-CN");
     el("pvLinesJa").textContent = SAMPLE_JA;
     el("pvLinesKo").textContent = SAMPLE_KO;
   }
@@ -2214,7 +2341,7 @@ _EDITOR_HTML = r"""<!doctype html>
     if (!family) {
       pvKey = null;
       pvSetFaces(false);
-      pvSamples();
+      pvSamples(family);
       el("pvState").textContent = (data.cjk_split ? "未选择西文字体" : "未选择全局字体") +
         "，样张用系统字体显示。";
       el("pvProgress").hidden = true;
@@ -2239,7 +2366,7 @@ _EDITOR_HTML = r"""<!doctype html>
       try { data2 = JSON.parse(r.txt); } catch (e) { /* 非 JSON 响应 */ }
       if (!data2) {
         pvSetFaces(false);
-        pvSamples();
+        pvSamples(family);
         el("pvState").textContent = "样张加载失败，暂用系统字体显示。";
         el("pvProgress").hidden = true;
         return;
@@ -2263,24 +2390,24 @@ _EDITOR_HTML = r"""<!doctype html>
         Promise.all(jobs).then(function () {
           if (pvKey !== family) return;
           pvSetFaces(true, cssName);
-          pvSamples();
+          pvSamples(family);
           el("pvState").textContent = "样张已就绪。";
         }).catch(function (e) {
           if (pvKey !== family) return;
           pvSetFaces(false);
-          pvSamples();
+          pvSamples(family);
           el("pvState").textContent = "样张字体加载失败，用回退字体显示。";
         });
       } else {
         // RPC 预期失败（无样张字形 / 非系统字体等）：照面板口径优雅回退，不进错误条
         pvSetFaces(false);
-        pvSamples();
+        pvSamples(family);
         el("pvState").textContent = "该字体不含样张字符或准备失败，用回退字体显示。";
       }
     }).catch(function (e) {
       if (pvKey !== family) return;
       pvSetFaces(false);
-      pvSamples();
+      pvSamples(family);
       el("pvState").textContent = "样张加载失败，暂用系统字体显示。";
       setErr("样张加载失败，请稍后重试。");
     }).then(function () {
@@ -2320,10 +2447,6 @@ _EDITOR_HTML = r"""<!doctype html>
       renderFamList();
     });
   });
-  el("clearHistory").addEventListener("click", function () {
-    post("clear_history", {}, "已清空历史记录");
-  });
-
   // ---- 按语言注入开关与档位（D6 返工：面板 set_split_options 全集，传参逐字对齐面板——
   // cjk_split/synth_weight_none 传新布尔，preview_cache_mb 1-30 整数；
   // 网页固定双行样张，不再读写 preview_level（旧 state 值忽略）。
@@ -2371,7 +2494,7 @@ _EDITOR_HTML = r"""<!doctype html>
     post("reapply", {}, "已重新注入当前字体");
   });
 
-  // 「恢复默认」确认框：原生 dialog，Esc / 点外部等同取消
+  // 「清空注入」确认框：原生 dialog，Esc / 点外部等同取消
   var resetDlg = el("resetDlg");
   function openResetDialog() {
     if (busy || resetDlg.open) return;
@@ -2383,31 +2506,27 @@ _EDITOR_HTML = r"""<!doctype html>
   el("resetCancel").addEventListener("click", function () { resetDlg.close(); });
   el("resetConfirm").addEventListener("click", function () {
     resetDlg.close();
-    post("reset_font", {}, "已恢复 Steam 默认字体，当前字体已移除");
+    post("reset_font", {}, "已清空字体注入，不再套用任何字体");
   });
   el("resetBtn").addEventListener("click", openResetDialog);
 
-  // ---- 主题按钮：点击持久化；radiogroup 支持方向键 ----
-  var tBtns = themeButtons();
-  for (var ti = 0; ti < tBtns.length; ti++) {
-    (function (btn) {
-      btn.addEventListener("click", function () {
-        applyTheme(btn.getAttribute("data-theme-choice"), true);
-      });
-    })(tBtns[ti]);
+  // ---- 主题单按钮：点击循环；方向键也可切换，Enter/Space 走原生 click ----
+  var themeBtn = el("themeBtn");
+  function cycleTheme(dir) {
+    var cur = themeBtn.getAttribute("data-theme-choice") || "auto";
+    var idx = THEME_ORDER.indexOf(cur);
+    if (idx < 0) idx = 0;
+    applyTheme(THEME_ORDER[(idx + (dir || 1) + THEME_ORDER.length) % THEME_ORDER.length], true);
   }
-  document.querySelector(".theme").addEventListener("keydown", function (e) {
-    var key = e.key;
-    if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
-    var btns = themeButtons();
-    var idx = btns.indexOf(document.activeElement);
-    if (idx < 0) return;
-    e.preventDefault();
-    if (key === "Home") idx = 0;
-    else if (key === "End") idx = btns.length - 1;
-    else idx = (idx + (key === "ArrowRight" ? 1 : -1) + btns.length) % btns.length;
-    btns[idx].focus();
-    applyTheme(btns[idx].getAttribute("data-theme-choice"), true);
+  themeBtn.addEventListener("click", function () { cycleTheme(1); });
+  themeBtn.addEventListener("keydown", function (e) {
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+      e.preventDefault();
+      cycleTheme(1);
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      e.preventDefault();
+      cycleTheme(-1);
+    }
   });
 
   // ---- 初始加载：状态接口失败时保留错误提示 ----
