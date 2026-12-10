@@ -8,7 +8,13 @@
 
 一个 [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) 插件：把 Steam Deck 上已经装好的任意字体应用到 Steam 大屏界面——主页、MainMenu、快捷访问菜单，以及好友上线这类通知弹窗。它不写 `~/homebrew/themes`，也不依赖 CSS Loader，样式由 Decky 自己的 `inject_css_into_tab` 注入，恢复默认时再拆掉。
 
-**当前版本：1.7.2。** 提供两个安装包：`DeckyFontPicker-1.7.2.zip`（完整版，内置 `fontTools` 4.68.0）与 `DeckyFontPicker-1.7.2-lite.zip`（轻量版，不含 `fontTools`，需系统安装）。两版功能一致、四语言面板跟随 Steam 界面语言；单文件字体零依赖，集合字体抽取与「按语言注入」剔字才需要 `fontTools`。
+**当前版本：1.7.3。** 提供两个安装包：`DeckyFontPicker-1.7.3.zip`（完整版，内置 `fontTools` 4.68.0）与 `DeckyFontPicker-1.7.3-lite.zip`（轻量版，不含 `fontTools`，需系统安装）。两版功能一致、四语言面板跟随 Steam 界面语言；单文件字体零依赖，集合字体抽取与「按语言注入」剔字才需要 `fontTools`。
+
+### 1.7.3 更新说明
+
+- 修复退出 Steam 大屏模式后，桌面模式的通知弹窗仍被注入字体的问题。
+- 字体缓存清理逻辑的注释与实现不一致已校准（不改变行为）。
+- 无新增功能。
 
 ## 安装
 
@@ -16,8 +22,8 @@
 
    | 包 | 适合 | 依赖 |
    | --- | --- | --- |
-   | `DeckyFontPicker-1.7.2.zip` | 开箱即用，不想管依赖 | 内置 `fontTools` 4.68.0 |
-   | `DeckyFontPicker-1.7.2-lite.zip` | 包体小（约 140 KB），愿意自装依赖 | 系统 Python 能 `import fontTools` |
+   | `DeckyFontPicker-1.7.3.zip` | 开箱即用，不想管依赖 | 内置 `fontTools` 4.68.0 |
+   | `DeckyFontPicker-1.7.3-lite.zip` | 包体小（约 140 KB），愿意自装依赖 | 系统 Python 能 `import fontTools` |
 
    轻量版用户先装依赖（选一种）：
 

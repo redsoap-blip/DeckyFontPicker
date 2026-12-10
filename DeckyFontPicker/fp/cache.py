@@ -26,8 +26,9 @@ def _prune_font_cache(protect=(), limit_bytes=None):
     """主 face 缓存按字节预算 LRU 修剪（A1：从「9 个文件数上限」改为字节上限）。
 
     protect 里的文件（当前注入所需，cache_files_for_state 反推的产物）一定保留、
-    不占预算——保护集推导语义一字不动。其余 face 按 mtime 降序（命中缓存会
-    _touch 刷新，mtime 即最近使用时间）逐个累加体积：累计不超预算
+    且占用预算——保护集先吃额度（这与 test_cache_prune_f4 T2/T6/T10 断言一致），
+    其余 face 按 mtime 降序（命中缓存会 _touch 刷新，mtime 即最近使用时间）
+    逐个累加体积：累计不超剩余预算
     （face_cache_mb * 1024 * 1024）则保留，一旦累计将超预算，从该文件起全部删除
     （更旧的不再考虑保留）；单个文件自身大于预算且非保护 → 也删（下次应用重抽取，
     可接受）。
@@ -80,13 +81,9 @@ def _prune_font_cache(protect=(), limit_bytes=None):
         entries.append((os.path.abspath(path), st))
     entries.sort(key=lambda item: item[1].st_mtime_ns, reverse=True)
     mb = limit_bytes // (1024 * 1024)
+    # 保护集体积直接取上方 os.stat 已存的 st.st_size，不再 getsize 重复 stat
     keepers = [p for p, _ in entries if p in protected]
-    kept_bytes = 0
-    for p in keepers:
-        try:
-            kept_bytes += os.path.getsize(p)
-        except OSError:
-            pass
+    kept_bytes = sum(st.st_size for p, st in entries if p in protected)
     budget_left = max(0, limit_bytes - kept_bytes)
     removed = 0
     overflow = False  # 预算一旦打满，更旧的（mtime 更小）一律删，不再回补保留

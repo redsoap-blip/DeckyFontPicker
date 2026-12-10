@@ -196,8 +196,10 @@ LATIN_STRIP_MASK_VERSION = 2
 # 主界面标题是稳定的；QuickAccess / MainMenu 在 Steam 里永远带动态后缀
 # （实测 QuickAccess_uid2 … QuickAccess_uid236，随 CEF 上下文创建自增），
 # 所以这两个目标需要先发现当前 uid，再用 "QuickAccess_uid<uid>" 精确注入。
+# 桌面主窗口标题（Steam / SP）已从 main 候选中移除，避免桌面模式被误注入；
+# 大屏标题候选仍需随 Steam 语言/版本同步。
 TARGETS = [
-    ("main", "Home", ["Steam 大屏幕模式", "Steam Big Picture Mode", "Steam", "SP"]),
+    ("main", "Home", ["Steam 大屏幕模式", "Steam Big Picture Mode"]),
     ("menu", "MainMenu", []),
     ("qam", "QuickAccess", []),
 ]

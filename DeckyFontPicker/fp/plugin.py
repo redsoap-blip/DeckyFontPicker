@@ -892,8 +892,6 @@ class Plugin:
             return False
         # 只在列表里真实存在的候选里挑，避免对不存在的 tab 发注定失败的 RPC
         candidates = [tab for tab in candidates if tab in titles]
-        if "Steam" in candidates and "Steam 大屏幕模式" not in titles:
-            log("CEF 列表里只有桌面 Steam tab（未见大屏 tab），按桌面注入")
         for tab in candidates:
             css_id = await asyncio.to_thread(_replace_css, tab, self._css)
             if css_id:
@@ -1049,6 +1047,10 @@ class Plugin:
             title = info.get("title") or ""
             if info.get("type") != "page" or not title.startswith(TOAST_TAB_PREFIX):
                 return
+            # 大屏弹窗命名 notificationtoasts_uid*，桌面弹窗 notificationtoasts_N_desktop，
+            # 本插件只服务大屏，桌面弹窗一律跳过（不入账、不注入）。
+            if title.endswith("_desktop"):
+                return  # 桌面模式通知弹窗不属于大屏注入范围，跳过
             # 同一 targetId 的标题换了（如 notificationtoasts_1 → _2）：旧记录拆掉重注
             old_title = self._toast_ids.get(target_id)
             if old_title and old_title != title and old_title in self._toasts:
