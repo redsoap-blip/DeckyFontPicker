@@ -8,34 +8,21 @@
 
 A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that applies any font already installed on your Steam Deck to the Steam Big Screen UI — Home, MainMenu, the Quick Access Menu, and notification toasts such as friend-online popups. It never writes to `~/homebrew/themes` and does not need CSS Loader: styles go in through Decky's own `inject_css_into_tab` and are removed again when you restore the default.
 
-**Current version: 1.7.3.** Two packages are available: `DeckyFontPicker-1.7.3.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-1.7.3-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
+**Current version: 2.0.** Package: `DeckyFontPicker-2.0.zip` (full build, `fontTools` 4.68.0 bundled). The panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
 
-### What's new in 1.7.3
+### What's new in 2.0
 
-- Fixed desktop-mode notification toasts still receiving the injected font after leaving Big Picture mode.
-- Corrected misleading comments in font cache cleanup (no behavior change).
-- No new features.
+- **Desktop editor rewrite**: a new **Region fonts** view — each slot card independently controls one injection region, with drag-and-drop reordering, × to delete directly (no confirmation dialog), and a real-text specimen embedded in every card.
+- **Observed region library**: the library on the right lists injection regions probed from the live Steam UI (with concrete observed text such as game titles and play time); one click on ＋ turns a region into a slot. Base slots (e.g. whole-page font) deleted by mistake can be restored from the library in one click.
+- **Real-text specimens**: specimens in both views use text actually observed on the live UI (e.g. "Slay the Spire", "Playtime: 1,862.9 hrs") instead of invented copy.
+- **Page / view state memory**: refreshing (F5) inside the editor returns to the previous view and page with no flash of the home page.
+- Region names detected from the system are read-only, so they always match the observed source.
+- New [docs/ITALIC_RESEARCH.md](docs/ITALIC_RESEARCH.md): research on italic rendering (real italic face registration vs. synthetic oblique vs. transform skew, etc.).
+- Panel-side features are unchanged from 1.7.3.
 
 ## Install
 
-1. Download either package from the [latest release](../../releases):
-
-   | Package | Best for | Dependency |
-   | --- | --- | --- |
-   | `DeckyFontPicker-1.7.3.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
-   | `DeckyFontPicker-1.7.3-lite.zip` | Small archive (~140 KB), self-managed deps | system Python with `fontTools` importable |
-
-   Lite users install the dependency first (pick one):
-
-   ```bash
-   python3 -m pip install --user fontTools       # SteamOS / generic, no sudo
-   sudo pacman -S python-fonttools               # CachyOS / Arch
-   sudo dnf install python3-fonttools           # Fedora / Bazzite / Nobara
-   sudo zypper install python-FontTools         # openSUSE
-   sudo apt install python3-fonttools           # Debian / Ubuntu
-   ```
-
-   Verify with `/usr/bin/python3 -c "import fontTools; print(fontTools.__version__)"`. Missing dependency shows "缺少 python-fonttools 依赖，请安装后重试（font name）" in the panel (localized in all four UI languages).
+1. Download `DeckyFontPicker-2.0.zip` (~1 MB) from the [latest release](../../releases) — it works out of the box with `fontTools` 4.68.0 bundled, so collection extraction and per-language subsetting work immediately.
 
 2. Either install it from Decky Settings → Developer → Install Plugin from ZIP, or extract the archive into `~/homebrew/plugins/` (the final folder must contain `plugin.json`; keep the folder named `DeckyFontPicker`).
 
@@ -46,9 +33,9 @@ A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that 
    sudo systemctl restart plugin_loader.service     # CachyOS and other system-service setups
    ```
 
-   Or simply restart Steam. Both packages share the `Font Picker` plugin name and data directory; the later install replaces the earlier one.
+   Or simply restart Steam. A later install replaces the earlier one.
 
-Full ZIP contents:
+Full ZIP contents (top-level folder is `DeckyFontPicker/`):
 
 ```
 DeckyFontPicker/plugin.json
@@ -61,23 +48,12 @@ DeckyFontPicker/vendor/fontTools/...
 DeckyFontPicker/vendor/LICENSE-fontTools
 ```
 
-Lite ZIP contents (no `vendor/`):
-
-```
-DeckyFontPicker/plugin.json
-DeckyFontPicker/package.json
-DeckyFontPicker/main.py
-DeckyFontPicker/face_extract.py
-DeckyFontPicker/dist/index.js
-DeckyFontPicker/fp/*.py
-```
-
 | Requirement | Notes |
 | --- | --- |
 | Decky Loader | 3.x; `decky-frontend-lib` 3.25 is used at runtime |
 | Python | System Python 3, used to run `face_extract.py` |
 | CEF Remote Debugging | This is a requirement of **Decky Loader itself** (Steam Settings → Developer → "CEF Remote Debugging"). If Decky loads, it is already on — there is nothing extra to configure for the plugin. Tab discovery, liveness checks and toast listening reuse that port |
-| `fontTools` | Full build: 4.68.0 vendored under `vendor/`; lite build: system Python must be able to import it (single-file fonts need no dependency) |
+| `fontTools` | 4.68.0 vendored under `vendor/` (single-file fonts need no dependency) |
 
 ## Features
 
@@ -125,12 +101,13 @@ DeckyFontPicker/fp/*.py
 ### Desktop editor
 
 - Entry: the local editor address shown in the panel (`http://127.0.0.1:.../config?token=...`). The service binds only to `127.0.0.1` and is reachable from this machine only; click the address to copy it, and Refresh link invalidates the old address and issues a new one.
-- Layout: three columns — Current font and History on the left, the font library in the middle, and the live specimen plus Other settings on the right.
-- Font library: instant search over family names and aliases, sort by time or name, and Latin / Chinese / Japanese / Korean language filters; every row carries two-line samples, and clicking a row switches the live specimen card to that font and enlarges the preview (preview only, no apply).
-- Current font: shows the global font and, with split on, the CJK slot; the "Applied" status sits to the right of the heading.
-- Other settings: Split by language, Disable synthetic bold, Preview cache limit (1–30MB) and Face cache limit (64–1024MB); there is no sample-mode control — samples are always two lines.
-- Live specimen: the card on the right shows regular and bold, Chinese, Japanese and Korean samples.
-- Theme: switch between light, dark and follow-system from the header.
+- Two views switched from the header (the position is remembered across refreshes): **Fonts** (global injection) and **Region fonts** (per-region slots).
+- Fonts view: the left column holds Global font and Other settings (Split by language, Disable synthetic bold, preview / face cache limits), the middle column is the font library (All / History / Favorites / Latin / CJK category pills, instant search, sort by time or name, two-line samples per row), and the right column shows the live specimen (regular / bold, Chinese / Japanese / Korean; specimens use real observed UI text).
+- Region fonts view: the left column picks the page (Home / MainMenu / Quick Access / Notification toasts), the middle column lists the Custom slot cards, and the right column is the Observed region library.
+- Slot cards: each shows the region name (read-only for system-detected regions) and the slot font, with a real-text specimen rendered in the slot font (e.g. a game title, play time). The whole card is draggable for reordering (smooth in-list swaps); × deletes directly with no confirmation.
+- Observed region library: lists regions probed from the live UI with their observed text; ＋ turns one into a slot. Built-in base slots (e.g. whole-page font) return to the library when deleted and can be restored with one click.
+- Other settings and cache limits share one panel across both views; refreshing (F5) returns to the previous view and page without flashing the home page.
+- Theme: a single header button cycles light → dark → follow-system.
 
 ## Controls
 
@@ -184,7 +161,7 @@ DeckyFontPicker/     source of the current build (plugin.json, main.py, face_ext
 FontPickerEN/        English-only package frozen at 1.2.0, kept so old releases stay reproducible; must not run next to the new build
 README.md            Chinese README
 README.en.md         this file
-docs/                LEGACY_FALLBACK.md and other archived docs
+docs/                LEGACY_FALLBACK.md, ITALIC_RESEARCH.md and other docs
 LICENSE              MIT
 .gitignore
 ```
@@ -193,4 +170,4 @@ LICENSE              MIT
 
 MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Honchane.
 
-The full bundle ships [fontTools](https://github.com/fonttools/fonttools) 4.68.0, also MIT licensed — see `vendor/LICENSE-fontTools`; the lite build contains no vendor directory.
+The full bundle ships [fontTools](https://github.com/fonttools/fonttools) 4.68.0, also MIT licensed — see `vendor/LICENSE-fontTools`.

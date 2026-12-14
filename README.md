@@ -8,49 +8,36 @@
 
 一个 [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) 插件：把 Steam Deck 上已经装好的任意字体应用到 Steam 大屏界面——主页、MainMenu、快捷访问菜单，以及好友上线这类通知弹窗。它不写 `~/homebrew/themes`，也不依赖 CSS Loader，样式由 Decky 自己的 `inject_css_into_tab` 注入，恢复默认时再拆掉。
 
-**当前版本：1.7.3。** 提供两个安装包：`DeckyFontPicker-1.7.3.zip`（完整版，内置 `fontTools` 4.68.0）与 `DeckyFontPicker-1.7.3-lite.zip`（轻量版，不含 `fontTools`，需系统安装）。两版功能一致、四语言面板跟随 Steam 界面语言；单文件字体零依赖，集合字体抽取与「按语言注入」剔字才需要 `fontTools`。
+**当前版本：2.0。** 安装包 `DeckyFontPicker-2.0.zip`（完整版，内置 `fontTools` 4.68.0）。四语言面板跟随 Steam 界面语言；单文件字体零依赖，集合字体抽取与「按语言注入」剔字才需要 `fontTools`。
 
-### 1.7.3 更新说明
+### 2.0 更新说明
 
-- 修复退出 Steam 大屏模式后，桌面模式的通知弹窗仍被注入字体的问题。
-- 字体缓存清理逻辑的注释与实现不一致已校准（不改变行为）。
-- 无新增功能。
+- **桌面编辑器重写**：新增「区域字体」视图——每张槽卡片独立控制一个注入区域，支持拖拽排序、× 直接删除（无确认弹窗）、卡片内嵌真实样张预览。
+- **实测注入区域库**：右侧库列出从 Steam 实机探测到的注入区域（含游戏标题、游戏时长等具体 observed 文字），点 ＋ 即建成槽位；误删的基础槽（整页字体等）可从库一键恢复。
+- **真实样张预览**：全局与区域字体视图的样张均使用实测到的界面文字（如「Slay the Spire」「游戏时间：1,862.9 小时」），不再使用虚构文案。
+- **页面 / 视图状态记忆**：编辑器内刷新（F5）后回到原视图与原页面，无闪烁。
+- 系统检测的注入区域名称只读，避免改名后对不上实测来源。
+- 新增 [docs/ITALIC_RESEARCH.md](docs/ITALIC_RESEARCH.md)：斜体渲染方案研究（真斜体面注册、合成斜体、transform 斜切等路线对比）。
+- 面板侧功能与 1.7.3 一致。
 
 ## 安装
 
-1. 到 [latest release](../../releases) 下载其中一个包：
-
-   | 包 | 适合 | 依赖 |
-   | --- | --- | --- |
-   | `DeckyFontPicker-1.7.3.zip` | 开箱即用，不想管依赖 | 内置 `fontTools` 4.68.0 |
-   | `DeckyFontPicker-1.7.3-lite.zip` | 包体小（约 140 KB），愿意自装依赖 | 系统 Python 能 `import fontTools` |
-
-   轻量版用户先装依赖（选一种）：
-
-   ```bash
-   python3 -m pip install --user fontTools       # SteamOS / 通用，无需 sudo
-   sudo pacman -S python-fonttools               # CachyOS / Arch
-   sudo dnf install python3-fonttools           # Fedora / Bazzite / Nobara
-   sudo zypper install python-FontTools         # openSUSE
-   sudo apt install python3-fonttools           # Debian / Ubuntu
-   ```
-
-   验证：`/usr/bin/python3 -c "import fontTools; print(fontTools.__version__)"`，能打印版本号即成功。缺依赖时面板提示「缺少 python-fonttools 依赖，请安装后重试（字体名）」。
+1. 到 [latest release](../../releases) 下载 `DeckyFontPicker-2.0.zip`（约 1 MB，开箱即用，内置 `fontTools` 4.68.0；集合字体抽取与「按语言注入」剔字直接可用）。
 
 2. 任选一种装法：
    - Decky 设置 → 开发者 → 从 ZIP 安装插件；
    - 或把压缩包解压到 `~/homebrew/plugins/`（最终目录需含 `plugin.json`，目录名保持 `DeckyFontPicker`）。
 
-3. **重启 Decky Loader**（插件只在启动时探测一次 `fontTools`，装完依赖必须重启）：
+3. **重启 Decky Loader**（插件只在启动时探测一次 `fontTools`）：
 
    ```bash
    systemctl --user restart plugin_loader.service   # SteamOS 标准安装（用户服务）
    sudo systemctl restart plugin_loader.service     # CachyOS 等装成系统服务的环境
    ```
 
-   或直接重启 Steam。两版共用 `Font Picker` 插件名与数据目录，后装的覆盖先装的，无需卸载。
+   或直接重启 Steam。后装的版本覆盖先装的，无需卸载。
 
-完整版 ZIP 内容：
+完整版 ZIP 内容（顶层目录为 `DeckyFontPicker/`）：
 
 ```
 DeckyFontPicker/plugin.json
@@ -63,23 +50,12 @@ DeckyFontPicker/vendor/fontTools/...
 DeckyFontPicker/vendor/LICENSE-fontTools
 ```
 
-轻量版 ZIP 内容（无 `vendor/`）：
-
-```
-DeckyFontPicker/plugin.json
-DeckyFontPicker/package.json
-DeckyFontPicker/main.py
-DeckyFontPicker/face_extract.py
-DeckyFontPicker/dist/index.js
-DeckyFontPicker/fp/*.py
-```
-
 | 环境要求 | 说明 |
 | --- | --- |
 | Decky Loader | 3.x，运行时使用 `decky-frontend-lib` 3.25 |
 | Python | 系统 Python 3，`face_extract.py` 由它执行 |
 | CEF 远程调试 | 这是 **Decky Loader 自身**的前置条件（Steam 设置 → 开发者 → 「CEF 远程调试」）。能正常加载 Decky，就说明它已经开着，插件不需要你额外做任何设置 —— tab 发现、验活、弹窗监听直接复用这个调试口 |
-| `fontTools` | 完整版 4.68.0 内置于 `vendor/`；轻量版需系统 Python 可导入（单文件字体不依赖它） |
+| `fontTools` | 4.68.0 内置于 `vendor/`（单文件字体不依赖它） |
 
 ## 功能
 
@@ -127,12 +103,13 @@ DeckyFontPicker/fp/*.py
 ### 桌面编辑器
 
 - 入口：面板里的本机编辑器地址（`http://127.0.0.1:.../config?token=...`）。服务只绑定 `127.0.0.1`，仅本机可访问；地址点击即复制，刷新链接会作废旧地址并生成新链接。
-- 布局：三栏——左侧「当前字体」与「使用历史」，中间「字体库」，右侧「实时样张」与「其他设置」。
-- 字体库：支持按主名 / 别名即时搜索、按时间或名称排序、西文 / 中文 / 日文 / 韩文语言筛选；每行带两行样张，点选字体行后右侧实时样张卡切换到该字体并放大预览（仅预览，不应用）。
-- 当前字体：显示全局字体与（开启分槽时的）中日韩槽；标题行右侧显示「已应用」状态。
-- 其他设置：按语言注入、不使用合成加粗、样张缓存上限（1–30MB）、字体缓存上限（64–1024MB）；不提供样张档位控件，样张固定两行。
-- 实时样张：右侧卡片展示常规与粗体、中文、日文、韩文样张。
-- 主题：页头可切换亮色 / 暗色 / 跟随系统。
+- 两个视图（页头切换，刷新后记住位置）：**字体**（全局注入）与 **区域字体**（按注入区域分槽）。
+- 字体视图：左栏「全局字体」与「其他设置」（按语言注入、不使用合成加粗、样张 / 字体缓存上限），中栏「字体库」（全部 / 历史 / 收藏 / 西文 / CJK 五分类胶囊、即时搜索、按时间或名称排序、每行带两行样张），右栏「实时样张」（常规 / 粗体、中文 / 日文 / 韩文；样张使用实测界面文字）。
+- 区域字体视图：左栏选页面（首页 / MainMenu / 快捷访问 / 通知弹窗），中栏「自定义槽」槽卡片列表，右栏「注入区域库」。
+- 槽卡片：显示区域名称（系统检测的区域只读）与槽位字体，卡片内嵌用当前字体渲染的真实样张（如游戏标题、游戏时长）；整卡可拖拽排序（列表内平滑换位）；× 直接删除，不弹确认。
+- 注入区域库：列出实机探测到的注入区域及其 observed 文字，点 ＋ 建为槽位；内置的基础槽（整页字体等）删掉后回到库里，点一下即恢复。
+- 其他设置与缓存上限在两个视图间共享同一个面板；F5 刷新后回到原视图与原页面，不闪首页。
+- 主题：页头单按钮循环 亮色 → 暗色 → 跟随系统。
 
 ## 操作
 
@@ -186,7 +163,7 @@ DeckyFontPicker/     当前版本源码（plugin.json、main.py、face_extract.p
 FontPickerEN/        1.2.0 冻结的英文单语包，仅为旧 release 可复现保留，不能与新版同时启用
 README.md            本文件（简体中文）
 README.en.md         英文说明
-docs/                LEGACY_FALLBACK.md 等归档文档
+docs/                LEGACY_FALLBACK.md、ITALIC_RESEARCH.md 等文档
 LICENSE              MIT
 .gitignore
 ```
@@ -195,4 +172,4 @@ LICENSE              MIT
 
 MIT —— 见 [LICENSE](LICENSE)。Copyright (c) 2026 Honchane.
 
-完整版包内附带 [fontTools](https://github.com/fonttools/fonttools) 4.68.0，同为 MIT 许可 —— 见 `vendor/LICENSE-fontTools`；轻量版不含 vendor。
+完整版包内附带 [fontTools](https://github.com/fonttools/fonttools) 4.68.0，同为 MIT 许可 —— 见 `vendor/LICENSE-fontTools`。
