@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import os
 import time
+import uuid
 
 from .config import (DYNAMIC_PREFIX, FALLBACK_TABS, INTERNAL_FAMILY, INTERNAL_FAMILY_CJK,
                      INTERNAL_FAMILY_FULL, MODE_EXTRACT, STEAM_UI_FONT, TARGETS,
@@ -11,6 +13,13 @@ from .config import (DYNAMIC_PREFIX, FALLBACK_TABS, INTERNAL_FAMILY, INTERNAL_FA
 from .util import (_KeyedError, _elapsed_ms, _recent_log, _require_fonttools_if_needed,
                    _fonttools_refresh, log)
 from .fonts import _fallback_families, _family_map, _pick_faces, list_families
+from .region import (HEADING_MODES, REGION_FALLBACK_CHAIN, REGION_IDS, REGION_PAGES,
+                     REGION_SCRIPTS, build_region_css, has_declarations,
+                     normalize_heading_mode, normalize_profiles, page_of_tab,
+                     prepare_region_faces, region_cache_names, region_summary,
+                     resolve_page, normalize_slots, regions_to_slots, slot_cache_names,
+                     slots_to_summary, prepare_slot_faces)
+from .presets import CORE_PRESETS, EXTENDED_PRESETS
 from .state import (_clean_favorites, _expand_level_of, _face_cache_mb_of,
                     _heal_stamp, _inject_status, _norm_face_cache_mb,
                     _norm_expand, _norm_level, _norm_preview_cache_mb,
@@ -64,6 +73,138 @@ def _clear_last_error():
 
 
 # --------------------------------------------------------------------------- #
+# 自定义槽：纯函数辅助（供 RPC 与注入路径共用）
+# --------------------------------------------------------------------------- #
+
+# 部分更新 RPC 的「未提供」哨兵：None 本身是合法值（如 script_split=null 继承全局），
+# 不能用 None 代表「参数没传」。
+_UNSET = object()
+
+# selector 注入防护：用户只能写选择器，不能写规则体/新规则/at-rule（§9.4）。
+_SELECTOR_FORBIDDEN = frozenset("{};@")
+
+# 三个内置槽的可重建 id（D1：全部可删，删后一键重建）。
+BUILTIN_SLOT_IDS = ("builtin_body", "builtin_heading", "builtin_control")
+
+# 内置槽模板（§2.3 三区退化映射）。presets.py 只提供 CORE/EXTENDED 预设，内置模板放这里；
+# rebuild_builtin 按 id 取一份深拷贝重建（幂等）。
+BUILTIN_SLOTS = {
+    "builtin_body": {
+        "id": "builtin_body", "name": "整页字体", "enabled": True, "builtin": True,
+        "origin": "preset", "page_scope": [], "selectors": [], "descendants": False,
+        "priority": 0, "script_split": None, "font_latin": None, "font_cjk": None,
+    },
+    "builtin_heading": {
+        "id": "builtin_heading", "name": "标题", "enabled": True, "builtin": True,
+        "origin": "preset", "page_scope": [], "selectors": ["h1,h2,h3,h4,h5,h6"],
+        "descendants": True, "priority": 10, "script_split": None,
+        "font_latin": None, "font_cjk": None,
+    },
+    "builtin_control": {
+        "id": "builtin_control", "name": "按钮控件", "enabled": True, "builtin": True,
+        "origin": "preset", "page_scope": [],
+        "selectors": ["[role=button]", "[role=menuitem]", "[role=tab]"],
+        "descendants": False, "priority": 20, "script_split": None,
+        "font_latin": None, "font_cjk": None,
+    },
+}
+
+
+def _norm_page_scope(raw):
+    """页面作用域收敛：只保留 main/menu/qam/toast，去重；空结果 = []（全页）。"""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out = []
+    for page in raw:
+        if page in REGION_PAGES and page not in out:
+            out.append(page)
+    return out
+
+
+def _norm_selectors(raw):
+    """selector 列表收敛：去空白/去重/丢弃注入字符；逗号列表原样保留交给 CSS 生成器拆。
+
+    禁止 { } ; @ —— 用户只能提供选择器，不能拼出规则体或新规则（§9.4）。
+    """
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out = []
+    seen = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if not text or any(ch in text for ch in _SELECTOR_FORBIDDEN):
+            continue
+        if text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+    return out
+
+
+def _new_slot_id(slots):
+    """生成全局唯一的稳定 id（[a-z0-9_-]+）。无数量上限（D5），只查重不设限。"""
+    existing = {s.get("id") for s in slots if isinstance(s, dict)}
+    while True:
+        candidate = "slot_" + uuid.uuid4().hex[:12]
+        if candidate not in existing:
+            return candidate
+
+
+def _slots_have_fonts(slots):
+    """是否有任何启用槽声明了字体（决定走分区路径还是真零注入）。"""
+    for slot in slots or []:
+        if not isinstance(slot, dict) or not slot.get("enabled", True):
+            continue
+        if slot.get("font_latin") or slot.get("font_cjk"):
+            return True
+    return False
+
+
+def _slots_for_page(slots, page):
+    """按 page_scope 过滤 enabled 槽并按 priority 升序排列（默认 priority=数组下标）。
+
+    返回新列表，不改入参。CSS 源顺序按此排列输出（§4.3：priority 大的在后、覆盖前者）。
+    """
+    active = []
+    for index, slot in enumerate(slots or []):
+        if not isinstance(slot, dict) or not slot.get("enabled", True):
+            continue
+        scope = slot.get("page_scope")
+        if scope and page not in scope:
+            continue
+        priority = slot.get("priority")
+        if not isinstance(priority, (int, float)) or isinstance(priority, bool):
+            priority = index
+        active.append((priority, index, slot))
+    active.sort(key=lambda item: (item[0], item[1]))
+    return [slot for _priority, _index, slot in active]
+
+
+def _base_active_of(state):
+    """底座是否非空（全局最高压制，与 _prepare 同口径）。"""
+    return bool(state.get("family")) or bool(
+        state.get("cjk_split") and state.get("family_cjk"))
+
+
+def _slots_from_state(state):
+    """读取优先级（§3.1）：custom_slots 为权威；缺失（非 list）则从 regions 生成只读视图。
+
+    视图是纯函数产物，绝不回写 state。custom_slots 是空 list 时同样权威 = 零槽。
+    """
+    raw = state.get("custom_slots")
+    if isinstance(raw, list):
+        return normalize_slots(raw)
+    return regions_to_slots(state.get("regions"))
+
+
+def _protected_slot_names(state, families):
+    """按当前生效槽反推缓存保护集（零抽取），并入启动/清缓存的保护名单。"""
+    return slot_cache_names(_slots_from_state(state), families)
+
+
+# --------------------------------------------------------------------------- #
 # 插件
 # --------------------------------------------------------------------------- #
 
@@ -75,6 +216,8 @@ class Plugin:
         self._server = FontServer()
         self._hit = {}  # key -> {"tab":..., "css_id":...}
         self._css = None
+        # 分区模式：page -> CSS（四页各一份）。底座非空时恒空，_css_for 回落 self._css。
+        self._css_pages = {}
         self._family = None
         self._detail = {}
         self._dyn_task = None
@@ -127,7 +270,10 @@ class Plugin:
         # 只留 CACHE_KEEP_FILES 个。反推零抽取（只做 fc-list 选面与键名拼装），
         # 字体已卸载自然跳过；没有它，上限提到 6 后重启也会保留旧文件、双槽首注入也常被误清
         families = await asyncio.to_thread(_family_map)
-        protect = _protected_cache_files(state, families)
+        # 槽声明的字体同样受保护：否则重启 / 调上限 / 清缓存会把槽字体的
+        # 缓存清掉，下次注入重新抽取（慢）甚至因超上限被反复挤出
+        protect = list(_protected_cache_files(state, families)) + _protected_slot_names(
+            state, families)
         t0 = time.monotonic()
         removed = await asyncio.to_thread(_prune_font_cache, tuple(protect))
         log(f"启动缓存清理完成：反推保护 {len(protect)} 个缓存名，删除 {removed} 个，"
@@ -154,8 +300,40 @@ class Plugin:
             log(f"已保存的 CJK 槽字体 {state['family_cjk']!r} 不在系统中，清空 CJK 槽选择")
             state.pop("family_cjk", None)
             write_state(state)
+        # 分区声明里指向已卸载字体的槽：启动时清掉（与两个槽位同款），避免每次注入
+        # 都降级 + 刷 note。区域配置本身保留结构，只清失效的槽。
+        regions = normalize_profiles(state.get("regions"))
+        dropped = []
+        for page in REGION_PAGES:
+            for region in REGION_IDS:
+                for script in REGION_SCRIPTS:
+                    name = regions[page][region][script]
+                    if name and name not in families:
+                        dropped.append(f"{page}.{region}.{script}={name!r}")
+                        regions[page][region][script] = None
+        if dropped:
+            log(f"区域声明里的字体已不在系统中，清空这些槽：{', '.join(dropped)}")
+            state["regions"] = regions
+            write_state(state)
+        # 自定义槽里指向已卸载字体的槽同样清掉（与底座/区域声明同款），槽结构保留。
+        if isinstance(state.get("custom_slots"), list):
+            slots = plugin._slots_of(state)
+            slot_dropped = []
+            for slot in slots:
+                for key in ("font_latin", "font_cjk"):
+                    name = slot.get(key)
+                    if name and name not in families:
+                        slot_dropped.append(f"{slot.get('id')}.{key}={name!r}")
+                        slot[key] = None
+            if slot_dropped:
+                log(f"自定义槽里的字体已不在系统中，清空这些槽：{', '.join(slot_dropped)}")
+                state["custom_slots"] = slots
+                write_state(state)
         if not family and not (state.get("cjk_split") and state.get("family_cjk")):
-            return
+            # 底座为空：只有生效槽声明时才需要恢复（否则是真的零注入，直接返回）
+            if not _slots_have_fonts(plugin._slots_of(state)):
+                return
+            log("底座为空但有槽声明：按分区模式恢复")
         result = await plugin._apply(family)
         if not result.get("ok"):
             log(f"启动时恢复字体失败: {result.get('error')}")
@@ -256,7 +434,7 @@ class Plugin:
         plugin = _bind(self)
         families = await asyncio.to_thread(_family_map)
         if family not in families:
-            return {"ok": False, "error": f"系统里没有字体 {family}", "error_key": "err.noFamily", "error_args": [family], **plugin._payload()}
+            return {**plugin._payload(), "ok": False, "error": f"系统里没有字体 {family}", "error_key": "err.noFamily", "error_args": [family]}
         state = read_state()
         state["family"] = family
         _push_history(state, family)
@@ -272,7 +450,7 @@ class Plugin:
         plugin = _bind(self)
         families = await asyncio.to_thread(_family_map)
         if family not in families:
-            return {"ok": False, "error": f"系统里没有字体 {family}", "error_key": "err.noFamily", "error_args": [family], **plugin._payload()}
+            return {**plugin._payload(), "ok": False, "error": f"系统里没有字体 {family}", "error_key": "err.noFamily", "error_args": [family]}
         state = read_state()
         state["family_cjk"] = family
         _push_history(state, family)
@@ -383,6 +561,7 @@ class Plugin:
         await plugin._stop_window()
         removed = await plugin._remove_all()
         plugin._css = None
+        plugin._css_pages = {}
         plugin._family = None
         plugin._detail = {}
         return removed
@@ -391,9 +570,10 @@ class Plugin:
         plugin = _bind(self)
         removed = await plugin._teardown_all()
         state = read_state()
-        # 恢复默认 = 清空两个槽位；不动任何开关（分槽三开关原样保留）
+        # 恢复默认 = 清空两个槽位 + 全部区域声明（真零注入）；不动任何开关
         state.pop("family", None)
         state.pop("family_cjk", None)
+        state.pop("regions", None)
         state.pop("inject_at", None)
         state.pop("inject_failed_at", None)
         state.pop("heal_at", None)
@@ -404,6 +584,418 @@ class Plugin:
         payload = plugin._payload()
         payload["removed"] = removed
         return payload
+
+    # ---- 分区注入（Region Profiles）----
+
+    def _regions_of(self, state):
+        """state 里的 regions 规范化副本（写回时用）。"""
+        return normalize_profiles(state.get("regions"))
+
+    def _slots_of(self, state):
+        """当前生效槽：custom_slots 权威，缺失则 regions 只读视图（不回写）。"""
+        return _slots_from_state(state)
+
+    async def _reapply_regions(self):
+        """槽 / 区域配置变更后重新应用。
+
+        底座非空时 _apply 走原路径（槽被压制，视觉无变化但 state 已落盘）；
+        底座为空时走分区路径。两者都走同一个 _apply，不另开一条注入链路。
+        """
+        plugin = _bind(self)
+        state = read_state()
+        # 底座空 + 无任何槽声明 = 真零注入。_apply 对空槽会抛 err.noSlots，
+        # 但这里是「用户主动清空/重置」的合法结果，必须走拆卸而不是报错。
+        if not _base_active_of(state) and not _slots_have_fonts(plugin._slots_of(state)):
+            await plugin._teardown_all()
+            _clear_last_error()
+            return plugin._payload()
+        return await plugin._apply(state.get("family"))
+
+    async def set_region_font(self, page, region, script, family=None):
+        """设置某页某区域某脚本的字体；family 传 None / 空串 = 清除该槽（回退继承）。
+
+        page ∈ main/menu/qam/toast，region ∈ heading/body/control，script ∈ latin/cjk。
+        非法枚举一律拒绝（不静默纠正——写错键名静默丢弃会让用户以为设上了）。
+        """
+        plugin = _bind(self)
+        if page not in REGION_PAGES:
+            return {**plugin._payload(), "ok": False, "error": f"未知页面 {page!r}",
+                    "error_key": "err.badPage", "error_args": [page]}
+        if region not in REGION_IDS:
+            return {**plugin._payload(), "ok": False, "error": f"未知区域 {region!r}",
+                    "error_key": "err.badRegion", "error_args": [region]}
+        if script not in REGION_SCRIPTS:
+            return {**plugin._payload(), "ok": False, "error": f"未知脚本槽 {script!r}",
+                    "error_key": "err.badScript", "error_args": [script]}
+        name = family if isinstance(family, str) and family.strip() else None
+        if name is not None:
+            families = await asyncio.to_thread(_family_map)
+            if name not in families:
+                return {**plugin._payload(), "ok": False, "error": f"系统里没有字体 {name}",
+                        "error_key": "err.noFamily", "error_args": [name]}
+        state = read_state()
+        regions = self._regions_of(state)
+        regions[page][region][script] = name
+        state["regions"] = regions
+        write_state(state)
+        log(f"区域字体 {page}.{region}.{script} → {name!r}")
+        return await plugin._reapply_regions()
+
+    async def reset_region(self, page, region):
+        """清除某页某区域的两个脚本槽（该区域回退继承本页正文）。"""
+        plugin = _bind(self)
+        if page not in REGION_PAGES or region not in REGION_IDS:
+            return {**plugin._payload(), "ok": False,
+                    "error": f"未知页面或区域 {page!r}/{region!r}"}
+        state = read_state()
+        regions = self._regions_of(state)
+        for script in REGION_SCRIPTS:
+            regions[page][region][script] = None
+        state["regions"] = regions
+        write_state(state)
+        log(f"区域已重置 {page}.{region}")
+        return await plugin._reapply_regions()
+
+    async def reset_region_page(self, page):
+        """清除某页全部区域声明（该页零注入，不影响其他页）。"""
+        plugin = _bind(self)
+        if page not in REGION_PAGES:
+            return {**plugin._payload(), "ok": False, "error": f"未知页面 {page!r}"}
+        state = read_state()
+        regions = self._regions_of(state)
+        for region in REGION_IDS:
+            for script in REGION_SCRIPTS:
+                regions[page][region][script] = None
+        state["regions"] = regions
+        write_state(state)
+        log(f"页面区域已全部重置 {page}")
+        return await plugin._reapply_regions()
+
+    async def clear_base_font(self):
+        """清空全局字体（「清空全局」按钮）：区域声明立即生效。
+
+        只清底座（family / family_cjk），区域声明原样保留——这正是分区用户的入口：
+        不点它，底座会一直压住所有区域。"""
+        plugin = _bind(self)
+        state = read_state()
+        had = state.get("family") or state.get("family_cjk")
+        state.pop("family", None)
+        state.pop("family_cjk", None)
+        write_state(state)
+        log(f"已清空全局字体（原 {had!r}），槽声明现在生效")
+        if not _slots_have_fonts(plugin._slots_of(state)):
+            # 底座和槽都空 = 零注入：走拆卸，不注入任何东西
+            await plugin._teardown_all()
+            _clear_last_error()
+            return plugin._payload()
+        return await plugin._reapply_regions()
+
+    async def reset_regions_all(self):
+        """重置所有分区注入：清空四页全部区域声明，全局字体原样保留。
+
+        与 reset_font（全局+分区全清、面板「恢复默认」用）区分开——这里只动 regions。
+        全局字体非空时重回底座单字体状态；全局也空则零注入。
+        """
+        plugin = _bind(self)
+        state = read_state()
+        had = has_declarations(state.get("regions"))
+        state.pop("regions", None)
+        write_state(state)
+        log(f"已重置所有分区注入（原有声明: {had}），全局字体保留")
+        if state.get("family") or (state.get("cjk_split") and state.get("family_cjk")):
+            return await plugin._apply(state.get("family"))
+        # 底座空：交给 _reapply_regions 判断当前槽是否还有声明（有则注入，无则拆卸）
+        return await plugin._reapply_regions()
+
+    async def set_heading_mode(self, mode):
+        """标题方案全局切换（A 兼容旧版 / B 精确匹配 / C 按字重分）。
+
+        非法枚举拒绝：payload 先展开，"ok"/错误键放最后覆盖 payload 的 ok:True。
+        只在当前处于分区模式（_css_pages 非空）时重新应用；底座模式区域被压制，
+        heading_mode 只落盘，不触发注入。
+        """
+        plugin = _bind(self)
+        if not isinstance(mode, str) or mode not in HEADING_MODES:
+            return {**plugin._payload(), "ok": False,
+                    "error": f"未知标题方案 {mode!r}",
+                    "error_key": "err.badHeadingMode", "error_args": [mode]}
+        state = read_state()
+        state["heading_mode"] = mode
+        write_state(state)
+        log(f"标题方案 → {mode}")
+        if plugin._css_pages:
+            return await plugin._reapply_regions()
+        return plugin._payload()
+
+    # ---- 自定义槽（Custom Slots）RPC（§6.3）----
+
+    async def list_slots(self):
+        """槽视图 + 预设库元数据 + 底座/分槽状态（编辑器「自定义槽」页初始化用）。"""
+        plugin = _bind(self)
+        state = read_state()
+        base_active = _base_active_of(state)
+        split = bool(state.get("cjk_split"))
+        slots = plugin._slots_of(state)
+        return {
+            "ok": True,
+            **plugin._payload(),
+            "slots": slots,
+            "summary": slots_to_summary(slots, base_active, split),
+            "presets": {"core": CORE_PRESETS, "extended": EXTENDED_PRESETS,
+                        "builtin": BUILTIN_SLOTS},
+            "base_active": base_active,
+            "split": split,
+            "custom_slots_active": isinstance(state.get("custom_slots"), list),
+        }
+
+    async def add_slot(self, name=None, page_scope=None, selectors=None, sample=None):
+        """新建 user 槽并返回新 id。D5：无数量上限。"""
+        plugin = _bind(self)
+        state = read_state()
+        slots = plugin._slots_of(state)
+        new_id = _new_slot_id(slots)
+        slot = {
+            "id": new_id,
+            "name": name if isinstance(name, str) and name.strip() else "自定义槽",
+            "enabled": True,
+            "builtin": False,
+            "origin": "user",
+            "page_scope": _norm_page_scope(page_scope),
+            "selectors": _norm_selectors(selectors),
+            "descendants": False,
+            "priority": len(slots),
+            "script_split": None,
+            "font_latin": None,
+            "font_cjk": None,
+            "sample": sample if isinstance(sample, str) and sample.strip() else None,
+        }
+        slots.append(slot)
+        state["custom_slots"] = slots
+        write_state(state)
+        log(f"新增自定义槽 {new_id}（name={slot['name']!r}）")
+        result = await plugin._reapply_regions()
+        result["id"] = new_id
+        return result
+
+    async def update_slot(self, id, name=_UNSET, selectors=_UNSET, page_scope=_UNSET,
+                          priority=_UNSET, descendants=_UNSET, script_split=_UNSET,
+                          enabled=_UNSET):
+        """部分更新；id 不可改。未提供字段保持不变，None 是合法值（script_split 继承）。"""
+        plugin = _bind(self)
+        state = read_state()
+        slots = plugin._slots_of(state)
+        target = next((s for s in slots if s.get("id") == id), None)
+        if target is None:
+            return {**plugin._payload(), "ok": False, "error": f"未知的槽 id {id!r}",
+                    "error_key": "err.badSlotId", "error_args": [id]}
+        changed = []
+        if name is not _UNSET and isinstance(name, str):
+            target["name"] = name
+            changed.append("name")
+        if selectors is not _UNSET:
+            target["selectors"] = _norm_selectors(selectors)
+            changed.append("selectors")
+        if page_scope is not _UNSET:
+            target["page_scope"] = _norm_page_scope(page_scope)
+            changed.append("page_scope")
+        if (priority is not _UNSET and isinstance(priority, (int, float))
+                and not isinstance(priority, bool)):
+            target["priority"] = priority
+            changed.append("priority")
+        if descendants is not _UNSET:
+            target["descendants"] = bool(descendants)
+            changed.append("descendants")
+        if script_split is not _UNSET:
+            target["script_split"] = None if script_split is None else bool(script_split)
+            changed.append("script_split")
+        if enabled is not _UNSET:
+            target["enabled"] = bool(enabled)
+            changed.append("enabled")
+        state["custom_slots"] = slots
+        write_state(state)
+        log(f"更新槽 {id!r}：{', '.join(changed) or '无变化'}")
+        return await plugin._reapply_regions()
+
+    async def remove_slot(self, id):
+        """删除槽。D1：所有槽可删，包括三个 builtin；删 builtin_body 走无基线分支。"""
+        plugin = _bind(self)
+        state = read_state()
+        slots = plugin._slots_of(state)
+        target = next((s for s in slots if s.get("id") == id), None)
+        if target is None:
+            return {**plugin._payload(), "ok": False, "error": f"未知的槽 id {id!r}",
+                    "error_key": "err.badSlotId", "error_args": [id]}
+        state["custom_slots"] = [s for s in slots if s.get("id") != id]
+        write_state(state)
+        log(f"删除槽 {id!r}（builtin={bool(target.get('builtin'))}）")
+        return await plugin._reapply_regions()
+
+    async def rebuild_builtin(self, id):
+        """一键重建被删的内置槽；id ∈ builtin_body/heading/control，已存在则幂等返回。"""
+        plugin = _bind(self)
+        if id not in BUILTIN_SLOT_IDS:
+            return {**plugin._payload(), "ok": False, "error": f"未知内置槽 id {id!r}",
+                    "error_key": "err.badSlotId", "error_args": [id]}
+        state = read_state()
+        slots = plugin._slots_of(state)
+        if any(s.get("id") == id for s in slots):
+            return plugin._payload()  # 幂等：已存在则不写盘、不重复重建
+        slot = self._builtin_template(id)
+        slots.append(slot)
+        state["custom_slots"] = slots
+        write_state(state)
+        log(f"重建内置槽 {id!r}")
+        return await plugin._reapply_regions()
+
+    @staticmethod
+    def _builtin_template(id):
+        """取内置槽模板（presets.BUILTIN_SLOTS），缺字段时补一份最小合法槽。"""
+        source = BUILTIN_SLOTS
+        if isinstance(source, dict):
+            template = source.get(id)
+        else:
+            template = next((s for s in (source or []) if s.get("id") == id), None)
+        base = copy.deepcopy(template) if isinstance(template, dict) else {}
+        base.setdefault("id", id)
+        base.setdefault("name", {"builtin_body": "整页字体", "builtin_heading": "标题",
+                                 "builtin_control": "按钮控件"}.get(id, id))
+        base.setdefault("enabled", True)
+        base.setdefault("builtin", True)
+        base.setdefault("origin", "preset")
+        base.setdefault("page_scope", [])
+        base.setdefault("selectors", [])
+        base.setdefault("descendants", False)
+        base.setdefault("priority", 0)
+        base.setdefault("script_split", None)
+        base.setdefault("font_latin", None)
+        base.setdefault("font_cjk", None)
+        return base
+
+    async def set_slot_font(self, id, script, family=None):
+        """设置槽的脚本字体；校验字体存在，family=null/空串清除（口径同 set_region_font）。"""
+        plugin = _bind(self)
+        if script not in REGION_SCRIPTS:
+            return {**plugin._payload(), "ok": False, "error": f"未知脚本槽 {script!r}",
+                    "error_key": "err.badScript", "error_args": [script]}
+        name = family if isinstance(family, str) and family.strip() else None
+        if name is not None:
+            families = await asyncio.to_thread(_family_map)
+            if name not in families:
+                return {**plugin._payload(), "ok": False, "error": f"系统里没有字体 {name}",
+                        "error_key": "err.noFamily", "error_args": [name]}
+        state = read_state()
+        slots = plugin._slots_of(state)
+        target = next((s for s in slots if s.get("id") == id), None)
+        if target is None:
+            return {**plugin._payload(), "ok": False, "error": f"未知的槽 id {id!r}",
+                    "error_key": "err.badSlotId", "error_args": [id]}
+        target["font_latin" if script == "latin" else "font_cjk"] = name
+        state["custom_slots"] = slots
+        write_state(state)
+        log(f"槽字体 {id!r}.{script} → {name!r}")
+        return await plugin._reapply_regions()
+
+    async def reorder_slots(self, ids=None):
+        """按 ids 重排槽数组（数组顺序 = 默认优先级，决定 CSS 源顺序）。"""
+        plugin = _bind(self)
+        if not isinstance(ids, list):
+            return {**plugin._payload(), "ok": False, "error": "ids 必须是数组"}
+        state = read_state()
+        slots = plugin._slots_of(state)
+        by_id = {s.get("id"): s for s in slots if isinstance(s, dict)}
+        ordered = []
+        seen = set()
+        for sid in ids:
+            slot = by_id.get(sid)
+            if slot is not None and sid not in seen:
+                ordered.append(slot)
+                seen.add(sid)
+        # ids 未覆盖的槽原样追加，绝不丢数据（D5 无上限，全部保留）
+        ordered.extend(s for s in slots if s.get("id") not in seen)
+        for index, slot in enumerate(ordered):
+            slot["priority"] = index
+        state["custom_slots"] = ordered
+        write_state(state)
+        log(f"槽重排：{[s.get('id') for s in ordered]}")
+        return await plugin._reapply_regions()
+
+    async def set_slot_enabled(self, id, enabled=True):
+        """单槽开关；false 的槽不准备字体、不生成规则、不进 active 列表。"""
+        plugin = _bind(self)
+        state = read_state()
+        slots = plugin._slots_of(state)
+        target = next((s for s in slots if s.get("id") == id), None)
+        if target is None:
+            return {**plugin._payload(), "ok": False, "error": f"未知的槽 id {id!r}",
+                    "error_key": "err.badSlotId", "error_args": [id]}
+        target["enabled"] = bool(enabled)
+        state["custom_slots"] = slots
+        write_state(state)
+        log(f"槽开关 {id!r} → {bool(enabled)}")
+        return await plugin._reapply_regions()
+
+    async def list_presets(self):
+        """预设库（§5.2 核心 + §5.3 扩展 + §2.3 内置模板），供前端「从预设库添加」。"""
+        plugin = _bind(self)
+        return {"ok": True, **plugin._payload(),
+                "core": CORE_PRESETS, "extended": EXTENDED_PRESETS,
+                "builtin": BUILTIN_SLOTS}
+
+    async def migrate_regions_to_slots(self):
+        """§3.2 显式迁移：regions 视图并入 custom_slots；regions 原样保留作回滚锚点。"""
+        plugin = _bind(self)
+        state = read_state()
+        view = regions_to_slots(state.get("regions"))
+        existing = normalize_slots(state["custom_slots"]) if isinstance(
+            state.get("custom_slots"), list) else []
+        merged = copy.deepcopy(existing)
+        by_id = {s.get("id"): s for s in merged if isinstance(s, dict)}
+        for vs in view:
+            sid = vs.get("id")
+            target = by_id.get(sid)
+            if target is None:
+                merged.append(copy.deepcopy(vs))
+                by_id[sid] = merged[-1]
+                continue
+            # 冲突：旧 regions 的显式字体值覆盖 preset 的空值
+            for key in ("font_latin", "font_cjk"):
+                if not target.get(key) and vs.get(key):
+                    target[key] = vs[key]
+        state["custom_slots"] = merged
+        write_state(state)
+        log(f"迁移 regions → 槽：生成 {len(view)} 个视图槽，合并后共 {len(merged)} 槽")
+        result = await plugin._reapply_regions()
+        result["migrated_count"] = len(view)
+        return result
+
+    async def rollback_to_regions(self):
+        """§3.3 回滚：删除 custom_slots 键，regions 原样恢复权威（二次确认由前端做）。"""
+        plugin = _bind(self)
+        state = read_state()
+        had = "custom_slots" in state
+        state.pop("custom_slots", None)
+        write_state(state)
+        log(f"回滚到 regions：custom_slots 已删除（原存在={had}），regions 保持原样")
+        result = await plugin._reapply_regions()
+        result["rolled_back"] = had
+        return result
+
+    async def get_region_state(self):
+        """区域 / 槽配置只读快照（编辑器「区域字体」页初始化用）。
+
+        "regions" 保留旧摘要兼容老前端；"slots" 是新增的槽摘要。
+        """
+        plugin = _bind(self)
+        state = read_state()
+        base_active = _base_active_of(state)
+        split = bool(state.get("cjk_split"))
+        return {"ok": True, "regions": region_summary(
+                    state.get("regions"), base_active, split,
+                    normalize_heading_mode(state.get("heading_mode"))),
+                "slots": slots_to_summary(plugin._slots_of(state), base_active, split),
+                "base_active": base_active,
+                "custom_slots_active": isinstance(state.get("custom_slots"), list),
+                **plugin._payload()}
 
     async def clear_history(self):
         """清空字体使用历史（持久化）。不动任何已选字体与开关。"""
@@ -429,7 +1021,10 @@ class Plugin:
         new = _face_cache_mb_of(state)
         log(f"face 缓存上限更新：{old} MB → {new} MB，立即按预算修剪一次")
         families = await asyncio.to_thread(_family_map)
-        protect = _protected_cache_files(state, families)
+        # 槽声明的字体同样受保护：否则重启 / 调上限 / 清缓存会把槽字体的
+        # 缓存清掉，下次注入重新抽取（慢）甚至因超上限被反复挤出
+        protect = list(_protected_cache_files(state, families)) + _protected_slot_names(
+            state, families)
         removed = await asyncio.to_thread(_prune_font_cache, tuple(protect))
         log(f"face 缓存上限修剪完成：反推保护 {len(protect)} 个缓存名，删除 {removed} 个")
         return plugin._payload()
@@ -445,7 +1040,10 @@ class Plugin:
         plugin = _bind(self)
         state = read_state()
         families = await asyncio.to_thread(_family_map)
-        protect = _protected_cache_files(state, families)
+        # 槽声明的字体同样受保护：否则重启 / 调上限 / 清缓存会把槽字体的
+        # 缓存清掉，下次注入重新抽取（慢）甚至因超上限被反复挤出
+        protect = list(_protected_cache_files(state, families)) + _protected_slot_names(
+            state, families)
         result = await asyncio.to_thread(_clear_font_cache, tuple(protect))
         log(f"清除字体缓存完成：反推保护 {len(protect)} 个缓存名，"
             f"删除 {result['removed']} 个，失败 {result['failed']} 个")
@@ -454,7 +1052,7 @@ class Plugin:
     async def reapply(self):
         plugin = _bind(self)
         if not plugin._family and not read_state().get("family_cjk"):
-            return {"ok": False, "error": "当前没有选择字体", "error_key": "err.noSelection", **plugin._payload()}
+            return {**plugin._payload(), "ok": False, "error": "当前没有选择字体", "error_key": "err.noSelection"}
         return await plugin._apply(plugin._family)
 
     async def refresh_desktop_config(self):
@@ -496,7 +1094,7 @@ class Plugin:
         plugin = _bind(self)
         families = await asyncio.to_thread(_family_map)
         if family not in families:
-            return {"ok": False, "error": f"系统里没有字体 {family}", "error_key": "err.noFamily", "error_args": [family], **plugin._payload()}
+            return {**plugin._payload(), "ok": False, "error": f"系统里没有字体 {family}", "error_key": "err.noFamily", "error_args": [family]}
         state = read_state()
         favorites = _clean_favorites(state)
         added = family not in favorites
@@ -546,6 +1144,8 @@ class Plugin:
 
             await self._remove_all()
             self._css = detail["css"]
+            # 分区模式：四页各一份 CSS；底座模式：恒空，_css_for 回落 self._css
+            self._css_pages = detail.get("css_pages") or {}
             self._family = family
             self._detail = detail
             state = read_state()
@@ -601,10 +1201,82 @@ class Plugin:
                 continue
             await self._inject_dynamic(key)
 
+    def _css_for(self, tab):
+        """按 tab 归属页面取该页 CSS。
+
+        分区模式（_css_pages 非空）：四页各一份，页面键缺失或该页无声明 → 空串
+        （调用方据此跳过注入，不算失败）。底座模式（_css_pages 空）：回落 self._css，
+        一份 CSS 服务全部 target——1.7.3 原行为逐字不变。"""
+        if self._css_pages:
+            return self._css_pages.get(page_of_tab(tab)) or ""
+        return self._css
+
+    def _prepare_regions(self, state, slots, synth_none):
+        """槽模式准备：四页各生成一份 CSS。
+
+        每页按 page_scope 过滤 enabled 槽（priority 由 CSS 生成器决定源顺序）→
+        独立准备 faces → 独立 build CSS。单页失败只丢该页，绝不中断整次准备。
+        返回 detail 形状与 _prepare_extract 对齐（_apply 认得），外加 css_pages。
+        """
+        families = _family_map()
+        # 分区页跟着「按语言注入」开关走：关时只有 latin 槽生效（cjk 声明保留
+        # 但不进 CSS），链尾也不含 Motiva Sans，与基础编辑器 split_on=False 同口径
+        split_on = bool(state.get("cjk_split"))
+        css_pages = {}
+        notes = []
+        paths = []
+        strip = {"done": False, "fallback": False}
+        for page in REGION_PAGES:
+            page_slots = _slots_for_page(slots, page)
+            try:
+                prepared, page_paths, page_strip = prepare_slot_faces(
+                    page_slots, families, self._server, split_on)
+                css, info = build_region_css(page, prepared, page_slots,
+                                             split=split_on, synth_none=synth_none)
+            except Exception as exc:
+                # 单页准备失败：该页按零注入处理，其余页不受影响
+                log(f"槽模式 {page} 页准备失败（该页零注入）: {exc}")
+                notes.append(f"[{page}] 准备失败（{exc}），该页零注入")
+                css, info, page_paths, page_strip = "", {"notes": []}, [], {"done": False, "fallback": False}
+            css_pages[page] = css
+            paths.extend(page_paths)
+            strip["done"] = strip["done"] or page_strip["done"]
+            strip["fallback"] = strip["fallback"] or page_strip["fallback"]
+            notes.extend(f"[{page}] {n}" for n in (info.get("notes") or []))
+        inuse = [p for p in paths if _is_cache_file(p)]
+        if inuse:
+            _prune_font_cache(inuse)
+        for page in REGION_PAGES:
+            if css_pages[page]:
+                log(f"槽模式 {page} 页：{len(css_pages[page])} 字节 CSS")
+            else:
+                log(f"槽模式 {page} 页：该页无生效槽，零注入")
+        return {
+            # _css 保留给「页面键缺失」的防御回落；分区模式下恒等于 main 页产物
+            "css": css_pages.get("main") or "",
+            "css_pages": css_pages,
+            "region_mode": True,
+            "region_notes": notes,
+            "heading_fallback": False,
+            "regular": None,
+            "medium": None,
+            "bold": None,
+            "cjk": None,
+            "strip": strip,
+            "full_backfill": False,
+            "split": bool(state.get("cjk_split")),
+            "synth_none": synth_none,
+            "fallback": list(REGION_FALLBACK_CHAIN),
+            "zh": None,
+        }
+
     def _prepare(self, family, family_cjk=None):
         """把选中字体准备成一段 CSS。任何失败都直接抛异常，调用方尚未拆旧样式。
 
         family 为 None（西文槽为空）时，若中日韩槽有字体，则只注入中日韩字体。
+
+        底座（面板应用字体）非空 = 全局最高压制：走 1.7.3 原路径一字不改，
+        state 里的区域声明保留但不生效。底座为空且有区域声明时才走分区路径。
         """
         state = read_state()
         split_on = bool(state.get("cjk_split"))
@@ -620,6 +1292,12 @@ class Plugin:
                 # CJK 槽指向已卸载的字体：按「跟随系统」处理（启动校验负责清键）
                 log(f"CJK 槽字体 {family_cjk!r} 不在系统中，本次按跟随系统处理")
                 family_cjk = None
+        # 底座非空 = 压制一切；底座为空 + 有生效槽声明 = 分区路径
+        base_active = bool(family) or bool(split_on and entry_cjk is not None)
+        slots = self._slots_of(state)
+        if not base_active and _slots_have_fonts(slots):
+            log("底座为空且有生效槽声明：走分区模式（四页各一份 CSS）")
+            return self._prepare_regions(state, slots, synth_none)
         if not family:
             if split_on and entry_cjk is not None:
                 return self._prepare_cjk_only(family_cjk, entry_cjk, synth_none)
@@ -880,9 +1558,11 @@ class Plugin:
         """主界面标题稳定，直接按候选注入。返回是否成功。
 
         source 决定成功时写哪个记账字段，见 _mark_inject。
+        分区模式下 main 页可能零注入（该页无区域声明）：此时不算失败，
+        返回 True 让注入窗口不重试（payload 的 zero_pages 从 _css_pages 推导）。
         """
-        if not self._css or "main" in self._hit:
-            return "main" in self._hit
+        if "main" in self._hit:
+            return True  # 已注入过：直接算成功，不重复注入
         candidates = list(TARGETS[0][2])
         # _cef_titles 内部是同步 urlopen（最多 3 个端口 × 0.5 s），必须挪出事件循环
         titles = await asyncio.to_thread(_cef_titles)
@@ -893,7 +1573,12 @@ class Plugin:
         # 只在列表里真实存在的候选里挑，避免对不存在的 tab 发注定失败的 RPC
         candidates = [tab for tab in candidates if tab in titles]
         for tab in candidates:
-            css_id = await asyncio.to_thread(_replace_css, tab, self._css)
+            css = self._css_for(tab)
+            if not css:
+                # 分区模式该页零注入：有意为之，视为「无需注入」（不算失败，窗口不重试）
+                log(f"main 页无区域声明：{tab} 零注入（分区模式）")
+                return True
+            css_id = await asyncio.to_thread(_replace_css, tab, css)
             if css_id:
                 self._hit["main"] = {"tab": tab, "css_id": css_id, "alive": True}
                 log(f"已注入 main -> {tab}")
@@ -903,12 +1588,16 @@ class Plugin:
 
     async def _inject_dynamic(self, key, source="user"):
         """QAM / MainMenu：标题带 uid，先按已知 uid 试，不行再扫。"""
-        if not self._css or key in self._hit:
-            return key in self._hit
+        if key in self._hit:
+            return True  # 已注入过：直接算成功，不重复注入
         prefix = DYNAMIC_PREFIX[key]
         if self._uid:
             tab = f"{prefix}{self._uid}"
-            css_id = await asyncio.to_thread(_replace_css, tab, self._css)
+            css = self._css_for(tab)
+            if not css:
+                log(f"{key} 页无区域声明：{tab} 零注入（分区模式）")
+                return True
+            css_id = await asyncio.to_thread(_replace_css, tab, css)
             if css_id:
                 self._hit[key] = {"tab": tab, "css_id": css_id, "alive": True}
                 log(f"已注入 {key} -> {tab}")
@@ -933,7 +1622,11 @@ class Plugin:
         state["uid"] = uid
         write_state(state)
         tab = f"{prefix}{uid}"
-        css_id = await asyncio.to_thread(_replace_css, tab, self._css)
+        css = self._css_for(tab)
+        if not css:
+            log(f"{key} 页无区域声明：{tab} 零注入（分区模式）")
+            return True
+        css_id = await asyncio.to_thread(_replace_css, tab, css)
         if css_id:
             self._hit[key] = {"tab": tab, "css_id": css_id, "alive": True}
             log(f"已注入 {key} -> {tab}（uid 发现 {uid}）")
@@ -1062,9 +1755,13 @@ class Plugin:
             log(f"CEF 事件处理异常（连接保持）: {exc!r}")
 
     async def _inject_toast_tab(self, tab):
-        if not self._css or tab in self._toasts:
+        if tab in self._toasts:
             return
-        css_id = await asyncio.to_thread(_replace_css, tab, self._css)
+        css = self._css_for(tab)
+        if not css:
+            # 分区模式 toast 页无区域声明：零注入（弹窗按需创建，不需要重试）
+            return
+        css_id = await asyncio.to_thread(_replace_css, tab, css)
         if css_id:
             self._toasts[tab] = css_id
             log(f"已注入弹窗 -> {tab}")
@@ -1105,7 +1802,7 @@ class Plugin:
         """
         async with self._window_mutex():
             await self._stop_window()
-            if not self._css:
+            if not self._css and not self._css_pages:
                 log("注入窗口：当前没有已选字体，跳过")
                 return
             self._uid_mutex()
@@ -1252,6 +1949,8 @@ class Plugin:
         inject_level, inject_stamp = _inject_status(state)
         # 分槽开关状态：family_cjk 取 state 原值（主开关关闭时槽位即被清空，重开后为跟随系统），
         # 子开关默认值与 _prepare 同口径（synth_weight_none 缺省=开）
+        base_active = _base_active_of(state)
+        split = bool(state.get("cjk_split"))
         return {
             "ok": True,
             "inject_level": inject_level,
@@ -1260,7 +1959,7 @@ class Plugin:
             "mode": MODE_EXTRACT,
             "family": self._family,
             "family_cjk": state.get("family_cjk"),
-            "has_css": bool(self._css),
+            "has_css": bool(self._css) or any(self._css_pages.values()),
             "targets": targets,
             "server": {"running": self._server.running, "port": self._server.port},
             # 桌面编辑器（D8）：本机编辑器地址（面板展示 + 点击复制，仅 127.0.0.1）。
@@ -1288,6 +1987,21 @@ class Plugin:
             "cef": cef,
             # 后端持久化的常驻错误（与瞬时 error/error_key 通道分开，互不污染）
             "last_error": state.get("last_error"),
+            # 分区注入：区域配置摘要（键新增只增不改，旧前端无感）
+            "regions": region_summary(
+                state.get("regions"), base_active, split,
+                normalize_heading_mode(state.get("heading_mode"))),
+            # 自定义槽摘要（新前端用；键新增只增不改，旧前端无感）
+            "slots": slots_to_summary(_slots_from_state(state), base_active, split),
+            "base_active": base_active,
+            "custom_slots_active": isinstance(state.get("custom_slots"), list),
+            "region_mode": bool(self._css_pages),
+            "region_notes": list(self._detail.get("region_notes") or []),
+            "heading_fallback": bool(self._detail.get("heading_fallback")),
+            # 分区模式下「该页无区域声明 = 有意零注入」的页面（面板据此不显示「未注入」）。
+            # 从 _css_pages 直接推导，不依赖注入时序（动态注入是后台任务，取 payload 时可能还没跑完）
+            "zero_pages": sorted(p for p in REGION_PAGES if not self._css_pages.get(p))
+                           if self._css_pages else [],
         }
 
 

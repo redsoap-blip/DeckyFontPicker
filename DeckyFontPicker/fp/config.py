@@ -138,7 +138,7 @@ INTERNAL_FAMILY_CJK = "DeckyFontPicker-CJK"
 INTERNAL_FAMILY_FULL = "DeckyFontPicker-Full"
 
 
-STEAM_UI_FONT = "Motiva Sans"  # Steam 自带 UI 字体（PUA 图标字形在其中）。改名时改这一处，
+STEAM_UI_FONT = "Motiva Sans"  # Steam 自带 UI 字体名，仅作回退链中的原生字体名保留。改名时改这一处，
 
 
 # 列表样张懒加载：行内 / 展开块四语言样张用到的全部字符。后端按这张表把每个字体
@@ -163,9 +163,12 @@ PREVIEW_CACHE_SUBDIR = "preview"
 
 # 方案 D：西文槽剔字掩码（基线版）。西文 face 的 cmap 命中这些区间时，
 # 用 fontTools subset 剔除后再注入，保证字体栈里西文槽不会抢走中日韩字形。
-# 区间由原 B 方案 CJK 表扩充而来（含 PUA）；v2 实机修订：补入谚文字母等
-# 相邻区——实测谚文音节被剔后，HarfBuzz 会用保留的谚文字母（ㄷㅏㄴ）分解
-# 渲染「한」，以栈首身份遮住 CJK 槽/Full 回填，故字母区必须一并剔掉。
+# 区间由原 B 方案 CJK 表扩充而来；v2 实机修订：补入谚文字母等相邻区——
+# 实测谚文音节被剔后，HarfBuzz 会用保留的谚文字母（ㄷㅏㄴ）分解渲染「한」，
+# 以栈首身份遮住 CJK 槽/Full 回填，故字母区必须一并剔掉。
+# 2026-12-13 实测修订：PUA 不再剔除——用户字体自带的图标字形须保留；
+# Steam 自身图标由 SVG/role=img 承载，不受 font-family 影响；
+# Motiva Sans 经实测 cmap 无 PUA，不能作为图标回退来源。
 LATIN_STRIP_RANGES_BASE = [
     (0x1100, 0x11FF),  # 谚文字母（v2）：无它则谚文音节被分解渲染，遮蔽 CJK 槽
     (0x2E80, 0x2FDF),  # CJK 部首与符号
@@ -183,13 +186,12 @@ LATIN_STRIP_RANGES_BASE = [
     (0xFF00, 0xFFEF),  # 全角/半角形式
     (0x1B000, 0x1B0FF),  # 日文补充长音符号/小假名（v2）
     (0x20000, 0x2FA1F),  # CJK 扩展 B~F
-    (0xE000, 0xF8FF),  # 私有区（PUA）：Steam 图标字形在自带的 Motiva Sans 内，防自装字体抢
 ]
 
 
-# 剔字掩码版本：掩码内容变更（如 v2 补入谚文字母区）时 +1，产物文件名随之
-# 变化，旧产物自然失效并按陈旧缓存清理，不需要手工清缓存
-LATIN_STRIP_MASK_VERSION = 2
+# 剔字掩码版本：掩码内容变更（如 v2 补入谚文字母区、v3 移除 PUA 段）时 +1，
+# 产物文件名随之变化，旧产物自然失效并按陈旧缓存清理，不需要手工清缓存
+LATIN_STRIP_MASK_VERSION = 3
 
 
 # 三个注入目标。
@@ -300,3 +302,128 @@ _PREVIEW_STATS = {"lock": threading.Lock(), "calls": {}}
 
 
 STATE_VERSION = 1  # state.json 结构版本号；无 _v 或低于此值视为旧档
+
+
+# --------------------------------------------------------------------------- #
+# 自定义槽 i18n（规格 §7.2）
+#
+# 编辑器 JS 里的 SLOT_I18N / slotText 由 editor.py 注入；这里放同源文案表，供
+# RPC 返回的错误信息与后端取词复用。回退链固定为「当前语言 → en → key 本身」，
+# key 作最终回退，永不空白。首版 zh-CN 写真实文案，en 先给英文占位。
+# 只新增键，不触碰上面的剔字掩码 / 字体链 / 注入常量。
+# --------------------------------------------------------------------------- #
+
+SLOT_I18N = {
+    "zh-CN": {
+        "slot.title": "自定义槽",
+        "slot.add": "添加自定义槽",
+        "slot.addFromPreset": "从预设库添加",
+        "slot.migrate": "从旧配置迁移",
+        "slot.rollback": "回滚到旧配置",
+        "slot.name": "名称",
+        "slot.enabled": "启用",
+        "slot.selector": "选择器",
+        "slot.selectorEdit": "编辑 selector",
+        "slot.selectorHint": "每行一条 CSS selector；逗号分隔的列表会逐项生成规则",
+        "slot.selectorEmpty": "未填写 selector，该槽不会生成任何规则",
+        "slot.fontLatin": "西文字体",
+        "slot.fontCjk": "中日韩字体",
+        "slot.chooseFont": "选择字体",
+        "slot.clearFont": "清除字体",
+        "slot.priority": "优先级",
+        "slot.descendants": "包含后代元素",
+        "slot.pageScope": "页面作用域",
+        "slot.scriptSplit": "脚本分槽覆盖",
+        "slot.builtin": "内置",
+        "slot.origin.preset": "预设",
+        "slot.origin.user": "自定义",
+        "slot.origin.migrated": "迁移",
+        "slot.verify.precise": "精确命中",
+        "slot.verify.mishit": "误伤候选",
+        "slot.verify.unverified": "未验证",
+        "slot.baseSuppressed": "全局字体压制中",
+        "slot.native": "Steam 原生字体",
+        "slot.empty": "还没有槽，添加一个或先从预设库选择",
+        "slot.moveUp": "上移",
+        "slot.moveDown": "下移",
+        "slot.delete": "删除",
+        "slot.deleteConfirm": "确定删除这个槽吗？内置槽删除后可一键重建。",
+        "slot.resetAll": "重置全部",
+        # 卡片内嵌预览条示例文字（§6.1 / §7.2 slot.sample.<槽id>）
+        "slot.sample.builtin_body": "Last played today",
+        "slot.sample.builtin_heading": "Library 游戏库",
+        "slot.sample.builtin_control": "PLAY 开始游戏",
+        "slot.sample.preset_game_title": "游戏名",
+        "slot.sample.preset_game_time": "游戏时间 12:34",
+        "slot.sample.preset_button_text": "PLAY 开始游戏",
+        "slot.sample.preset_hotkey_hint": "F1 / Enter / Esc",
+        "slot.sample.preset_qam_panel_title": "快速设置",
+        "slot.sample.preset_qam_setting_label": "飞行模式",
+        "slot.sample.preset_qam_group_title": "音频 / 其他",
+        "slot.sample.preset_toast_empty": "没有新通知",
+        "slot.sample.preset_bigpic_button": "更小 / 更大字体",
+        # 后端错误文案（§7.2 error_key）
+        "err.badSlotId": "槽 id 无效或不存在",
+        "err.builtinImmutable": "内置槽操作失败",
+        "err.emptySelector": "selector 列表为空",
+        "err.badPageScope": "页面作用域无效",
+    },
+    "en": {
+        "slot.title": "Custom slots",
+        "slot.add": "Add custom slot",
+        "slot.addFromPreset": "Add from presets",
+        "slot.migrate": "Migrate from old config",
+        "slot.rollback": "Roll back to old config",
+        "slot.name": "Name",
+        "slot.enabled": "Enabled",
+        "slot.selector": "Selector",
+        "slot.selectorEdit": "Edit selector",
+        "slot.selectorHint": "One CSS selector per line; comma lists expand to multiple rules",
+        "slot.selectorEmpty": "No selector set, this slot generates no rules",
+        "slot.fontLatin": "Latin font",
+        "slot.fontCjk": "CJK font",
+        "slot.chooseFont": "Choose font",
+        "slot.clearFont": "Clear font",
+        "slot.priority": "Priority",
+        "slot.descendants": "Include descendants",
+        "slot.pageScope": "Page scope",
+        "slot.scriptSplit": "Script split override",
+        "slot.builtin": "Built-in",
+        "slot.origin.preset": "Preset",
+        "slot.origin.user": "Custom",
+        "slot.origin.migrated": "Migrated",
+        "slot.verify.precise": "Precise match",
+        "slot.verify.mishit": "Possible mis-hit",
+        "slot.verify.unverified": "Unverified",
+        "slot.baseSuppressed": "Global font active",
+        "slot.native": "Steam native font",
+        "slot.empty": "No slots yet, add one or pick from presets",
+        "slot.moveUp": "Move up",
+        "slot.moveDown": "Move down",
+        "slot.delete": "Delete",
+        "slot.deleteConfirm": "Delete this slot? Built-in slots can be rebuilt.",
+        "slot.resetAll": "Reset all",
+        "slot.sample.builtin_body": "Last played today",
+        "slot.sample.builtin_heading": "Library",
+        "slot.sample.builtin_control": "PLAY",
+        "slot.sample.preset_game_title": "Game title",
+        "slot.sample.preset_game_time": "Play time 12:34",
+        "slot.sample.preset_button_text": "PLAY",
+        "slot.sample.preset_hotkey_hint": "F1 / Enter / Esc",
+        "slot.sample.preset_qam_panel_title": "Quick settings",
+        "slot.sample.preset_qam_setting_label": "Flight mode",
+        "slot.sample.preset_qam_group_title": "Audio / Other",
+        "slot.sample.preset_toast_empty": "No new notifications",
+        "slot.sample.preset_bigpic_button": "Smaller / Larger text",
+        "err.badSlotId": "Invalid or missing slot id",
+        "err.builtinImmutable": "Built-in slot operation failed",
+        "err.emptySelector": "Selector list is empty",
+        "err.badPageScope": "Invalid page scope",
+    },
+}
+
+
+def slot_text(key, lang="zh-CN"):
+    """取词：当前语言 → en → key 本身。key 作最终回退，永不返回空白。"""
+    table = SLOT_I18N.get(lang) or SLOT_I18N["zh-CN"]
+    return (table.get(key) or SLOT_I18N["en"].get(key) or key)
