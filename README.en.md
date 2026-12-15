@@ -17,7 +17,6 @@ A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that 
 - **Real-text specimens**: specimens in both views use text actually observed on the live UI (e.g. "Slay the Spire", "Playtime: 1,862.9 hrs") instead of invented copy.
 - **Page / view state memory**: refreshing (F5) inside the editor returns to the previous view and page with no flash of the home page.
 - Region names detected from the system are read-only, so they always match the observed source.
-- New [docs/ITALIC_RESEARCH.md](docs/ITALIC_RESEARCH.md): research on italic rendering (real italic face registration vs. synthetic oblique vs. transform skew, etc.).
 - Panel-side features are unchanged from 1.7.3.
 
 ## Install
@@ -189,7 +188,7 @@ DeckyFontPicker/     source of the current build (plugin.json, main.py, face_ext
 FontPickerEN/        English-only package frozen at 1.2.0, kept so old releases stay reproducible; must not run next to the new build
 README.md            Chinese README
 README.en.md         this file
-docs/                LEGACY_FALLBACK.md, ITALIC_RESEARCH.md and other docs
+docs/                LEGACY_FALLBACK.md and other archived docs
 LICENSE              MIT
 .gitignore
 ```

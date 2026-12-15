@@ -17,7 +17,6 @@
 - **真实样张预览**：全局与区域字体视图的样张均使用实测到的界面文字（如「Slay the Spire」「游戏时间：1,862.9 小时」），不再使用虚构文案。
 - **页面 / 视图状态记忆**：编辑器内刷新（F5）后回到原视图与原页面，无闪烁。
 - 系统检测的注入区域名称只读，避免改名后对不上实测来源。
-- 新增 [docs/ITALIC_RESEARCH.md](docs/ITALIC_RESEARCH.md)：斜体渲染方案研究（真斜体面注册、合成斜体、transform 斜切等路线对比）。
 - 面板侧功能与 1.7.3 一致。
 
 ## 安装
@@ -191,7 +190,7 @@ DeckyFontPicker/     当前版本源码（plugin.json、main.py、face_extract.p
 FontPickerEN/        1.2.0 冻结的英文单语包，仅为旧 release 可复现保留，不能与新版同时启用
 README.md            本文件（简体中文）
 README.en.md         英文说明
-docs/                LEGACY_FALLBACK.md、ITALIC_RESEARCH.md 等文档
+docs/                LEGACY_FALLBACK.md 等归档文档
 LICENSE              MIT
 .gitignore
 ```
