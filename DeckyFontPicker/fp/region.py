@@ -22,8 +22,9 @@ import os
 import re
 
 from .cache import _ensure_font_file, _ensure_latin_file, _is_cache_file
-from .config import (CACHE_DIR, DYNAMIC_PREFIX, EMOJI_FALLBACK, PREFERRED_CJK,
-                     STEAM_UI_FONT, TOAST_TAB_PREFIX)
+from .config import (CACHE_DIR, CJK_FACE_UNICODE_RANGE, DYNAMIC_PREFIX, EMOJI_FALLBACK,
+                     LATIN_FACE_UNICODE_RANGE, PREFERRED_CJK, STEAM_UI_FONT,
+                     TOAST_TAB_PREFIX)
 from .fonts import _pick_faces, _pick_italic_faces, _strip_variant, guard_italic_faces
 from .italic_clip import italic_clip_css
 from .util import _cache_key, _require_fonttools_if_needed, log
@@ -44,6 +45,9 @@ REGION_PAGES = ("main", "menu", "qam", "toast")
 SLOT_PAGE_SCOPES = REGION_PAGES + ("shell", "unknown")
 
 REGION_SCRIPTS = ("latin", "cjk")
+
+# prepared 里默认页字体的保留键（含 @，槽 id 经 _safe_slot_id 不可能撞上）
+DEFAULT_PREPARED_KEY = "@default"
 
 # --------------------------------------------------------------------------- #
 # 自定义槽（slot）常量：旧 REGION_* 全部保留，供 plugin.py 旧调用点继续使用
@@ -203,6 +207,29 @@ def has_declarations(profiles):
                 if _norm_font_name((slot or {}).get(script)):
                     return True
     return False
+
+
+def normalize_default_font(raw):
+    """默认页字体（state.default_font）收敛成 {"latin": str|None, "cjk": str|None}。纯函数。"""
+    out = {"latin": None, "cjk": None}
+    if not isinstance(raw, dict):
+        return out
+    for script in REGION_SCRIPTS:
+        name = _norm_font_name(raw.get(script))
+        if name:
+            out[script] = name
+    return out
+
+
+def has_default_font(raw):
+    """默认页是否设置了任意脚本字体。"""
+    norm = normalize_default_font(raw)
+    return any(norm[s] for s in REGION_SCRIPTS)
+
+
+def default_internal_family(script):
+    """默认页字体内部族名：DFP-Default-Latin / DFP-Default-CJK。"""
+    return f"DFP-Default-{REGION_SCRIPT_TAGS[script]}"
 
 
 def resolve_page(page, profiles, split=True):
@@ -402,8 +429,52 @@ def _stack_name(name):
     return name
 
 
+def _isolation_range(script, split):
+    """分槽模式下的字符区间：CJK 族只服务 CJK，西文族只服务非 CJK。"""
+    if not split:
+        return None
+    return CJK_FACE_UNICODE_RANGE if script == "cjk" else LATIN_FACE_UNICODE_RANGE
+
+
+def _stack_families(parts, chain, split):
+    """拼接字体栈。parts=[(script, family_name), ...]（latin 在前，cjk 在后）。
+
+    分槽模式下未设置西文字体、只设了 CJK 时，把 Steam 原生 Motiva Sans 提到
+    CJK 族前面作为西文来源；CJK 族仍由 unicode-range 限定只服务 CJK 字符。
+    非分槽模式保持原顺序，不改变单字体整包语义。
+    """
+    quoted = [f'"{name}"' for _script, name in parts]
+    chain_list = list(chain or ())
+    if split:
+        has_latin = any(script == "latin" for script, _name in parts)
+        has_cjk = any(script == "cjk" for script, _name in parts)
+        if has_cjk and not has_latin:
+            if STEAM_UI_FONT in chain_list:
+                chain_list.remove(STEAM_UI_FONT)
+            return ([_stack_name(STEAM_UI_FONT)] + quoted
+                    + [_stack_name(name) for name in chain_list])
+        if has_latin and STEAM_UI_FONT not in chain_list:
+            # 全局关分槽但槽级 script_split=true 时，chain 可能还是单槽链（无 Motiva）
+            return (quoted + [_stack_name(STEAM_UI_FONT)]
+                    + [_stack_name(name) for name in chain_list])
+    return quoted + [_stack_name(name) for name in chain_list]
+
+
+def _default_split_of(slots, split):
+    """默认页字体是否按分槽准备：全局开，或本页存在 script_split=true 的启用槽。"""
+    if split:
+        return True
+    for slot in slots or ():
+        if not isinstance(slot, dict) or not slot.get("enabled", True):
+            continue
+        if _slot_split(slot, split):
+            return True
+    return False
+
+
 def build_region_css(page, prepared, slots=None, chain=None, synth_none=False, split=True,
-                     heading_mode=DEFAULT_HEADING_MODE, italic_on=False):
+                     heading_mode=DEFAULT_HEADING_MODE, italic_on=False,
+                     italic_faces_on=None):
     """CSS 合成总入口，纯函数。
 
     slots=None（缺省）：旧区域路径，签名与行为与改造前完全一致（plugin.py 旧调用点不破）；
@@ -432,7 +503,8 @@ def build_region_css(page, prepared, slots=None, chain=None, synth_none=False, s
     """
     if slots is not None:
         return build_slot_css(page, prepared, slots, chain=chain,
-                              synth_none=synth_none, split=split, italic_on=italic_on)
+                              synth_none=synth_none, split=split, italic_on=italic_on,
+                              italic_faces_on=italic_faces_on)
     if chain:
         chain = tuple(chain)
     else:
@@ -490,9 +562,8 @@ def build_region_css(page, prepared, slots=None, chain=None, synth_none=False, s
         for script in active_scripts(split):
             fam, _own = script_family_ref(region, slot, script)
             if fam:
-                parts.append(f'"{fam}"')
-        parts.extend(_stack_name(n) for n in chain)
-        return parts
+                parts.append((script, fam))
+        return _stack_families(parts, chain, split)
 
     body_parts = var_parts("body")
     var_lines = []
@@ -509,10 +580,11 @@ def build_region_css(page, prepared, slots=None, chain=None, synth_none=False, s
         "font/ttf": "truetype",
     }
 
-    def face_rule(family, url, mime, weight_desc, style="normal"):
+    def face_rule(family, url, mime, weight_desc, style="normal", unicode_range=None):
+        range_part = f"unicode-range:{unicode_range};" if unicode_range else ""
         return (
             f"@font-face{{font-family:\"{family}\";font-style:{style};font-weight:{weight_desc};"
-            f"font-display:swap;src:url(\"{url}\") format(\"{fmt_of.get(mime, 'truetype')}\");}}"
+            f"{range_part}font-display:swap;src:url(\"{url}\") format(\"{fmt_of.get(mime, 'truetype')}\");}}"
         )
 
     lines = []
@@ -523,11 +595,13 @@ def build_region_css(page, prepared, slots=None, chain=None, synth_none=False, s
         fam = body_fams[script]
         if body_faces[script] and fam and fam not in emitted:
             emitted.add(fam)
+            rng = _isolation_range(script, split)
             for url, mime, weight in body_faces[script]:
-                lines.append(face_rule(fam, url, mime, weight))
+                lines.append(face_rule(fam, url, mime, weight, unicode_range=rng))
             if italic_on_of(body_slot):
                 for url, mime, weight in italic_faces_of(body_slot, script):
-                    lines.append(face_rule(fam, url, mime, weight, style="italic"))
+                    lines.append(face_rule(fam, url, mime, weight, style="italic",
+                                           unicode_range=rng))
     for region in REGION_IDS:
         slot = slot_of(region)
         for script in REGION_SCRIPTS:
@@ -535,11 +609,13 @@ def build_region_css(page, prepared, slots=None, chain=None, synth_none=False, s
             if fam is None or not own or fam in emitted:
                 continue
             emitted.add(fam)
+            rng = _isolation_range(script, split)
             for url, mime, weight in faces_of(slot, script):
-                lines.append(face_rule(fam, url, mime, weight))
+                lines.append(face_rule(fam, url, mime, weight, unicode_range=rng))
             if italic_on_of(slot):
                 for url, mime, weight in italic_faces_of(slot, script):
-                    lines.append(face_rule(fam, url, mime, weight, style="italic"))
+                    lines.append(face_rule(fam, url, mime, weight, style="italic",
+                                           unicode_range=rng))
 
     lines.append(":root{" + ";".join(var_lines) + "}")
 
@@ -946,7 +1022,8 @@ def _prep_slot_face(name, script, families, server, split, memo, strip, paths):
     return memo[key]
 
 
-def prepare_slot_faces(slots, families, server, split=True, synth_none=True):
+def prepare_slot_faces(slots, families, server, split=True, synth_none=True,
+                       default_font=None, italic_on=False):
     """按槽准备 faces（§4.1），返回 (out, paths, strip)。
 
     out[slot_id] = {"latin", "cjk", "faces", "families", "picked",
@@ -954,15 +1031,22 @@ def prepare_slot_faces(slots, families, server, split=True, synth_none=True):
     形状与 prepare_region_faces 的每区产物一致，便于 build_slot_css 复用。
     enabled=false 的槽不准备字体（out 里留空记录）；script_split 按槽覆盖全局 split。
     同 (字体,脚本) 只准备一次，多槽共用字体复用产物。
-    italic_faces 只对 slot["italic"] 为真的槽准备（关着的槽零额外抽取）；
+    italic_faces 对 slot["italic"] 或全局 italic_on 为真的槽准备（都关时零额外抽取）；
     synth_none 决定守卫走整槽回退还是按字重回退。
+    default_font（默认页字体）准备后挂在 out[DEFAULT_PREPARED_KEY]，供 build_slot_css
+    作为各槽未设置脚本的回退字体；默认页同样按需准备 italic 面（全局斜体或任一槽
+    启用斜体时），split=False 且无分槽覆盖时 cjk 不生效。
     """
     families = families if isinstance(families, dict) else {}
     out, paths = {}, []
     strip = {"done": False, "fallback": False}
     memo = {}
     italic_memo = {}
-    for slot in normalize_slots(slots):
+    norm_slots = normalize_slots(slots)
+    default_split = _default_split_of(norm_slots, split)
+    need_default_italic = bool(italic_on) or any(
+        slot["italic"] for slot in norm_slots if slot["enabled"])
+    for slot in norm_slots:
         sid = slot["id"]
         slot_out = {
             "latin": slot["font_latin"],
@@ -986,7 +1070,7 @@ def prepare_slot_faces(slots, families, server, split=True, synth_none=True):
                     slot_out["faces"][script] = triples
                     slot_out["families"][script] = slot_internal_family(sid, script)
                     slot_out["picked"][script] = picked
-                    if slot["italic"]:
+                    if slot["italic"] or italic_on:
                         normal_weights = {w for w, face in zip((400, 500, 700), picked)
                                           if face is not None}
                         it_triples, it_notes = _prep_slot_italic_face(
@@ -997,6 +1081,39 @@ def prepare_slot_faces(slots, families, server, split=True, synth_none=True):
                         if it_triples:
                             slot_out["italic_faces"][script] = it_triples
         out[sid] = slot_out
+    default = normalize_default_font(default_font)
+    default_out = {
+        "latin": default["latin"],
+        "cjk": default["cjk"],
+        "faces": {s: None for s in REGION_SCRIPTS},
+        "families": {s: None for s in REGION_SCRIPTS},
+        "picked": {s: (None, None, None) for s in REGION_SCRIPTS},
+        "italic_faces": {s: None for s in REGION_SCRIPTS},
+        "notes": [],
+    }
+    default_scripts = REGION_SCRIPTS if default_split else ("latin",)
+    for script in default_scripts:
+        # 全局关「按语言注入」时，默认西文仍是整包字体（不剔字、不加字符区间）；
+        # 只有 CJK 声明在存在分槽槽位（global split 或 script_split=true）时才准备。
+        script_split = split if script == "latin" else default_split
+        triples, picked, notes = _prep_slot_face(
+            default[script], script, families, server, script_split, memo, strip, paths)
+        default_out["notes"].extend(f"default.{script}：{n}" for n in notes)
+        if triples:
+            default_out["faces"][script] = triples
+            default_out["families"][script] = default_internal_family(script)
+            default_out["picked"][script] = picked
+            if need_default_italic:
+                normal_weights = {w for w, face in zip((400, 500, 700), picked)
+                                  if face is not None}
+                it_triples, it_notes = _prep_slot_italic_face(
+                    default[script], script, families, server, script_split,
+                    normal_weights, synth_none, italic_memo, paths)
+                default_out["notes"].extend(
+                    f"default.{script}.italic：{n}" for n in it_notes)
+                if it_triples:
+                    default_out["italic_faces"][script] = it_triples
+    out[DEFAULT_PREPARED_KEY] = default_out
     return out, paths, strip
 
 
@@ -1009,38 +1126,55 @@ _FONT_MIME_FMT = {
 
 
 def build_slot_css(page, prepared, slots, chain=None, synth_none=False, split=True,
-                   italic_on=False):
+                   italic_on=False, italic_faces_on=None):
     """自定义槽 CSS 合成（§4，纯函数、零运行时）。
 
-    prepared = prepare_slot_faces 的 out（{slot_id: {faces,families,picked,...}}）。
+    prepared = prepare_slot_faces 的 out（{slot_id: {faces,families,picked,...}}），
+    另含 DEFAULT_PREPARED_KEY 下的默认页字体产物。
     slots 已由调用方按 page_scope + enabled 过滤更好；本函数仍再过滤一次以保证安全。
 
+    默认页字体（默认回退）：
+      - 四页（REGION_PAGES）始终输出默认字体基线（html body, html body *），
+        任何未设置字体的槽/文本都跟随默认；
+      - 槽自身某脚本设置了字体 → 该脚本用槽自身字体，并覆盖基线；
+      - 槽只设置了一部分脚本 → 字体栈里未设置的脚本插入默认页对应字体，
+        其余继续跟随默认；槽完全没设字体则只走基线。
+
     结构（顺序固定）：
-      1) @font-face：遍历 active 槽，按族名去重 emit（latin/cjk 分别）；
+      1) @font-face：遍历 active 槽 + 被引用的默认页字体，按族名去重 emit；
       2) :root 变量：--dfp-font-body（基线）+ 每槽 --dfp-slot-<safe_id>-font
          （与 body 同栈时取 var(--dfp-font-body)）；
-      3) body 基线：仅 builtin_body 槽有字体时生成 **在槽规则之前**；
+      3) body 基线：内置 body 槽有字体或默认页字体非空时生成 **在槽规则之前**；
          槽规则在后，保证同特异性 !important 下覆盖基线；
       4) 槽规则：相同 selector 只留 priority 最高者；按 priority 升序输出（大的在后）；
          descendants=true 发 `根,根 *`，false 只发根（靠继承）；selector 逗号逐项拆前缀。
 
+    方案 E 脚本隔离（仅有效 split=true）：CJK 族 @font-face 带 CJK unicode-range，
+    西文族带非 CJK unicode-range；只设 CJK 时字体栈把 Motiva Sans 提到 CJK 族前，
+    西文不再被 CJK 字体的拉丁字形抢走。split=false 的整包单字体槽不加区间、不改栈序。
+
     italic_on（全局斜体）：分区模式下同样输出全局主规则（只补 font-style，不覆盖槽字体），
     与底座路径的全局斜体同口径；槽自己的 italic 不依赖槽字体（Steam 原生也能只注入
     font-style），有字体时同时输出 font-family 与 font-style。
+    italic_faces_on（斜体面准备开关）：shell/unknown 页不重复输出全局规则，但全局斜体
+    仍需要槽/默认页字体的真斜体面；缺省与 italic_on 相同。
 
-    无基线分支：builtin_body 被删时无基线规则，其它槽规则照常独立生效。
-    空判定：本页无任何字体族、无槽斜体声明且全局斜体关 → 返回空串，避免被记账为「已注入」。
+    无基线分支：builtin_body 被删且默认页字体为空时无基线规则，其它槽规则照常独立生效。
+    空判定：本页无任何字体族、默认页字体、槽斜体声明且全局斜体关 → 返回空串，避免被记账为「已注入」。
     """
     if chain:
         chain = tuple(chain)
     else:
         chain = REGION_FALLBACK_CHAIN if split else REGION_SINGLE_CHAIN
     prepared = prepared if isinstance(prepared, dict) else {}
+    italic_faces_needed = bool(italic_on if italic_faces_on is None else italic_faces_on)
     notes = []
-    def face_rule(family, url, mime, weight_desc, style="normal"):
+
+    def face_rule(family, url, mime, weight_desc, style="normal", unicode_range=None):
+        range_part = f"unicode-range:{unicode_range};" if unicode_range else ""
         return (
             f'@font-face{{font-family:"{family}";font-style:{style};font-weight:{weight_desc};'
-            f'font-display:swap;src:url("{url}") format("{_FONT_MIME_FMT.get(mime, "truetype")}");}}'
+            f'{range_part}font-display:swap;src:url("{url}") format("{_FONT_MIME_FMT.get(mime, "truetype")}");}}'
         )
 
     def global_italic_rule():
@@ -1051,12 +1185,6 @@ def build_slot_css(page, prepared, slots, chain=None, synth_none=False, split=Tr
         return rule
 
     active = active_slots_for_page(slots, page)
-    if not active:
-        if italic_on:
-            lines = [global_italic_rule()] + italic_clip_css()
-            return "\n".join(lines), {"notes": notes, "empty": False, "rules": 0,
-                                      "slot_count": 0}
-        return "", {"notes": notes, "empty": True, "rules": 0, "slot_count": 0}
 
     def slot_of(sid):
         value = prepared.get(sid)
@@ -1077,6 +1205,21 @@ def build_slot_css(page, prepared, slots, chain=None, synth_none=False, split=Tr
         item = faces.get(script) if isinstance(faces, dict) else None
         return list(item) if isinstance(item, list) else []
 
+    # 默认页字体：全局 split 决定基线脚本；但存在 script_split=true 的槽时，
+    # 默认页 cjk 也要准备出来供该槽回退。非分槽槽位仍只吃整包 latin。
+    default_raw = prepared.get(DEFAULT_PREPARED_KEY)
+    default_raw = default_raw if isinstance(default_raw, dict) else {}
+    default_split = _default_split_of(active, split)
+    default_scripts = REGION_SCRIPTS if default_split else ("latin",)
+    baseline_scripts = tuple(s for s in REGION_SCRIPTS if split or s == "latin")
+    default_fams, default_faces = {}, {}
+    for script in default_scripts:
+        item = faces_of(default_raw, script)
+        fam = family_of(default_raw, script)
+        if item and fam:
+            default_fams[script] = fam
+            default_faces[script] = item
+
     # 先算每槽的生效脚本 / 自有族 / faces（族只由实际产物派生，不凭空造）
     metas = {}
     for slot in active:
@@ -1091,27 +1234,66 @@ def build_slot_css(page, prepared, slots, chain=None, synth_none=False, split=Tr
             if item and fam:
                 fams[script] = fam
                 faces[script] = item
-                if slot.get("italic"):
+                if slot.get("italic") or italic_faces_needed:
                     italic = italic_faces_of(raw, script)
                     if italic:
                         italic_faces[script] = italic
-        metas[sid] = {"slot": slot, "scripts": scripts, "fams": fams, "faces": faces,
-                      "italic_faces": italic_faces}
+        metas[sid] = {"slot": slot, "scripts": scripts, "split": slot_split,
+                      "fams": fams, "faces": faces, "italic_faces": italic_faces}
 
     has_italic_slot = any(slot.get("italic") for slot in active)
-    if not any(m["fams"] for m in metas.values()) and not has_italic_slot and not italic_on:
+    has_slot_fams = any(m["fams"] for m in metas.values())
+    if not has_slot_fams and not default_fams and not has_italic_slot and not italic_on:
         return "", {"notes": notes, "empty": True, "rules": 0, "slot_count": len(active)}
 
+    # 基线字体：body 槽自有字体优先，缺的脚本由默认页字体补齐；无 body 槽时直接用默认页字体。
+    # 基线只在四页输出；shell/unknown 的 CSS 会并入四页，不重复输出基线。
     body_slot = next((s for s in active if _is_body_slot(s)), None)
-    body_own = []
+    body_own_fams = {}
     if body_slot is not None:
         bm = metas[body_slot["id"]]
-        body_own = [f'"{bm["fams"][script]}"'
-                    for script in bm["scripts"] if script in bm["fams"]]
-    has_baseline = bool(body_own)
-    body_stack = body_own + [_stack_name(n) for n in chain]
+        for script in bm["scripts"]:
+            if script in bm["fams"]:
+                body_own_fams[script] = bm["fams"][script]
+    baseline_fams = {}
+    if page in REGION_PAGES:
+        for script in baseline_scripts:
+            fam = body_own_fams.get(script) or default_fams.get(script)
+            if fam:
+                baseline_fams[script] = fam
+    has_baseline = bool(baseline_fams)
+    body_parts = [(script, baseline_fams[script]) for script in baseline_scripts
+                  if script in baseline_fams]
+    body_names = [name for _script, name in body_parts]
+    body_stack = _stack_families(body_parts, chain, split)
+
+    if not has_baseline and not has_slot_fams and not has_italic_slot and not italic_on:
+        return "", {"notes": notes, "empty": True, "rules": 0, "slot_count": len(active)}
 
     lines, emitted = [], set()
+    # 默认页字体 @font-face：仅在会被基线或槽回退栈引用时输出
+    for script in default_scripts:
+        fam = default_fams.get(script)
+        if not fam or fam in emitted:
+            continue
+        used = fam in baseline_fams.values()
+        if not used:
+            for slot in active:
+                meta = metas[slot["id"]]
+                if (meta["fams"] and script in meta["scripts"]
+                        and script not in meta["fams"]):
+                    used = True
+                    break
+        if not used:
+            continue
+        emitted.add(fam)
+        rng = _isolation_range(
+            script, split if script == "latin" else default_split)
+        for url, mime, weight in default_faces.get(script, []):
+            lines.append(face_rule(fam, url, mime, weight, unicode_range=rng))
+        for url, mime, weight in italic_faces_of(default_raw, script):
+            lines.append(face_rule(fam, url, mime, weight, style="italic",
+                                   unicode_range=rng))
     for slot in active:
         meta = metas[slot["id"]]
         for script in meta["scripts"]:
@@ -1119,10 +1301,12 @@ def build_slot_css(page, prepared, slots, chain=None, synth_none=False, split=Tr
             if not fam or fam in emitted:
                 continue
             emitted.add(fam)
+            rng = _isolation_range(script, meta["split"])
             for url, mime, weight in meta["faces"].get(script, []):
-                lines.append(face_rule(fam, url, mime, weight))
+                lines.append(face_rule(fam, url, mime, weight, unicode_range=rng))
             for url, mime, weight in meta["italic_faces"].get(script, []):
-                lines.append(face_rule(fam, url, mime, weight, style="italic"))
+                lines.append(face_rule(fam, url, mime, weight, style="italic",
+                                       unicode_range=rng))
 
     var_lines = []
     if has_baseline:
@@ -1131,10 +1315,16 @@ def build_slot_css(page, prepared, slots, chain=None, synth_none=False, split=Tr
         meta = metas[slot["id"]]
         if not meta["fams"]:
             continue
-        parts = [f'"{meta["fams"][script]}"'
-                 for script in meta["scripts"] if script in meta["fams"]]
-        value = ("var(--dfp-font-body)" if has_baseline and parts == body_own
-                 else ",".join(parts + [_stack_name(n) for n in chain]))
+        # 槽自身字体优先；未设置（或没有产物）的脚本用默认页字体兜底
+        parts = []
+        for script in meta["scripts"]:
+            fam = meta["fams"].get(script) or default_fams.get(script)
+            if fam:
+                parts.append((script, fam))
+        part_names = [name for _script, name in parts]
+        value = ("var(--dfp-font-body)"
+                 if has_baseline and meta["split"] == split and part_names == body_names
+                 else ",".join(_stack_families(parts, chain, meta["split"])))
         var_lines.append(f'--dfp-slot-{_safe_slot_id(slot["id"])}-font:{value}')
     if var_lines:
         lines.append(":root{" + ";".join(var_lines) + "}")
@@ -1142,7 +1332,7 @@ def build_slot_css(page, prepared, slots, chain=None, synth_none=False, split=Tr
     if italic_on:
         lines.append(global_italic_rule())
 
-    # body 基线在下（仅内置 body 槽有字体时）；槽规则在上，后写覆盖基线
+    # body 基线在下（内置 body 槽有字体或默认页字体非空时）；槽规则在上，后写覆盖基线
     if has_baseline:
         baseline = "html body,html body *{font-family:var(--dfp-font-body)!important;"
         if synth_none:
@@ -1196,17 +1386,24 @@ def build_slot_css(page, prepared, slots, chain=None, synth_none=False, split=Tr
                               "baseline": has_baseline, "slot_count": len(active)}
 
 
-def slot_cache_names(slots, families, synth_none=True, split=True):
+def slot_cache_names(slots, families, synth_none=True, split=True, default_font=None,
+                     italic_on=False):
     """按 slots 反推会用到的缓存文件名（零抽取），供缓存保护集并入（§4.1）。
 
-    slot["italic"] 为真的槽额外用 _pick_italic_faces + guard_italic_faces 反推
-    italic 面的缓存名；守卫输入 normal_weights 与 prepare_slot_faces 实际注册
-    的 normal 字重同口径（_pick_faces 的非空字重）。synth_none 缺省 True
-    （state.synth_weight_none 后端缺省值）；split 与 prepare_slot_faces 的
-    split 同口径（关时西文槽 prefer_zh=True）。
+    slot["italic"] 或全局 italic_on 为真的槽额外用 _pick_italic_faces +
+    guard_italic_faces 反推 italic 面的缓存名；守卫输入 normal_weights 与
+    prepare_slot_faces 实际注册的 normal 字重同口径（_pick_faces 的非空字重）。
+    synth_none 缺省 True（state.synth_weight_none 后端缺省值）；split 与
+    prepare_slot_faces 的 split 同口径（关时西文槽 prefer_zh=True）。
+    default_font（默认页字体）同样反推普通 face；有斜体需求（全局斜体或任一
+    槽斜体）时一并反推默认页 italic 面缓存名。
     """
+    norm_slots = normalize_slots(slots)
+    default_split = _default_split_of(norm_slots, split)
+    need_default_italic = bool(italic_on) or any(
+        slot["italic"] for slot in norm_slots if slot["enabled"])
     names, seen, italic_seen = [], set(), set()
-    for slot in normalize_slots(slots):
+    for slot in norm_slots:
         if not slot["enabled"]:
             continue
         slot_split = _slot_split(slot, split)
@@ -1232,7 +1429,7 @@ def slot_cache_names(slots, families, synth_none=True, split=True):
                         variant = _strip_variant()
                         names.append(os.path.join(CACHE_DIR, f"{key}{variant}.ttf"))
                         names.append(os.path.join(CACHE_DIR, f"{key}{variant}.woff2"))
-            if slot["italic"] and (slot_split or script == "latin"):
+            if (slot["italic"] or italic_on) and (slot_split or script == "latin"):
                 ikey = (family, script, bool(synth_none), bool(slot_split))
                 if ikey in italic_seen:
                     continue
@@ -1248,6 +1445,38 @@ def slot_cache_names(slots, families, synth_none=True, split=True):
                     key = _cache_key(face)
                     names.append(os.path.join(CACHE_DIR, f"{key}.ttf"))
                     names.append(os.path.join(CACHE_DIR, f"{key}.woff2"))
+    default = normalize_default_font(default_font)
+    default_scripts = REGION_SCRIPTS if default_split else ("latin",)
+    for script in default_scripts:
+        family = default[script]
+        if not family:
+            continue
+        entry = (families or {}).get(family)
+        if entry is None:
+            continue
+        script_split = split if script == "latin" else default_split
+        prefer_zh = (script == "cjk") or not script_split
+        picked = _pick_faces(entry, prefer_zh=prefer_zh)
+        for face in picked:
+            if face is None:
+                continue
+            key = _cache_key(face)
+            names.append(os.path.join(CACHE_DIR, f"{key}.ttf"))
+            names.append(os.path.join(CACHE_DIR, f"{key}.woff2"))
+            if script == "latin":
+                variant = _strip_variant()
+                names.append(os.path.join(CACHE_DIR, f"{key}{variant}.ttf"))
+                names.append(os.path.join(CACHE_DIR, f"{key}{variant}.woff2"))
+        if need_default_italic:
+            normal_weights = {w for w, face in zip((400, 500, 700), picked)
+                              if face is not None}
+            guarded = guard_italic_faces(
+                normal_weights, _pick_italic_faces(entry, prefer_zh=prefer_zh),
+                synth_none)
+            for face in guarded.values():
+                key = _cache_key(face)
+                names.append(os.path.join(CACHE_DIR, f"{key}.ttf"))
+                names.append(os.path.join(CACHE_DIR, f"{key}.woff2"))
     return names
 
 
@@ -1263,12 +1492,15 @@ def _capability_of_slot(slot):
     return "none"
 
 
-def slots_to_summary(slots, base_active=False, split=True):
+def slots_to_summary(slots, base_active=False, split=True, default_font=None):
     """槽摘要（替代 region_summary 的新形态），纯函数、只读。
 
     每槽给 declared/effective/capability；base_active=True 时 effective 全 None
     （基座压制）；enabled=false 的槽 effective 也为 None。script_split 按槽覆盖。
+    默认页字体（default_font）按脚本补进 effective：槽自身声明优先，未设置的脚本
+    回退默认页字体；顶层同时回传 default_font 供编辑器默认页展示。
     """
+    default = normalize_default_font(default_font)
     rows = []
     for slot in normalize_slots(slots):
         declared = {"latin": slot["font_latin"], "cjk": slot["font_cjk"]}
@@ -1276,8 +1508,10 @@ def slots_to_summary(slots, base_active=False, split=True):
         if base_active or not slot["enabled"]:
             effective = {"latin": None, "cjk": None}
         else:
-            effective = {"latin": declared["latin"],
-                         "cjk": declared["cjk"] if slot_split else None}
+            effective = {
+                "latin": declared["latin"] or default["latin"],
+                "cjk": (declared["cjk"] or default["cjk"]) if slot_split else None,
+            }
         rows.append({
             "id": slot["id"],
             "name": slot["name"],
@@ -1302,6 +1536,7 @@ def slots_to_summary(slots, base_active=False, split=True):
         "schema_version": SLOT_SCHEMA_VERSION,
         "base_active": bool(base_active),
         "split": bool(split),
+        "default_font": default,
         "count": len(rows),
         "slots": rows,
         "capabilities": capabilities,

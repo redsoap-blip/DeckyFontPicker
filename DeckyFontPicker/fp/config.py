@@ -194,6 +194,84 @@ LATIN_STRIP_RANGES_BASE = [
 LATIN_STRIP_MASK_VERSION = 3
 
 
+# 方案 E：脚本隔离 unicode-range。分槽模式下给 CJK @font-face 限定 CJK 字符区间、
+# 给西文 @font-face 限定非 CJK 区间，保证西文与 CJK 在 CSS 层逐码位真实独立，
+# 不依赖字体自身是否包含另一脚本的字形。与 LATIN_STRIP_RANGES_BASE 分开维护：
+# 后者是字体子集剔字掩码（带缓存版本），前者只决定字符归属。
+CJK_SCRIPT_RANGES = (
+    (0x1100, 0x11FF),  # 谚文字母
+    (0x2E80, 0x2FFF),  # CJK 部首补充、康熙部首、表意文字描述符
+    (0x3000, 0x33FF),  # CJK 符号标点、假名、注音、谚文兼容字母、笔画、带圈 CJK、CJK 兼容
+    (0x3400, 0x4DBF),  # CJK 扩展 A
+    (0x4E00, 0x9FFF),  # CJK 统一表意文字
+    (0xA960, 0xA9DF),  # 谚文字母扩展 A/B
+    (0xAC00, 0xD7FF),  # 谚文音节 + 谚文字母扩展 B
+    (0xF900, 0xFAFF),  # CJK 兼容表意文字
+    (0xFE10, 0xFE1F),  # 竖排形式
+    (0xFE30, 0xFE6F),  # CJK 兼容形式 + 小号变体
+    (0xFF00, 0xFFEF),  # 全角/半角形式
+    (0x16FE0, 0x16FFF),  # 表意符号与标点
+    (0x1AFF0, 0x1B16F),  # 假名扩展 + 假名补充
+    (0x1F200, 0x1F2FF),  # 带圈表意补充
+    (0x20000, 0x323AF),  # CJK 扩展 B~H
+)
+
+# PUA 不是西文也不是 CJK 文本；两侧都保留，让用户字体里的图标字形仍能兜底命中。
+_PUA_RANGES = (
+    (0xE000, 0xF8FF),
+    (0xF0000, 0xFFFFD),
+    (0x100000, 0x10FFFD),
+)
+
+
+def _merge_ranges(ranges):
+    """区间排序并合并重叠/相邻段，返回 tuple[(start, end)]。"""
+    items = sorted((int(a), int(b)) for a, b in ranges if int(a) <= int(b))
+    merged = []
+    for start, end in items:
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return tuple(merged)
+
+
+def _complement_ranges(ranges, upper=0x10FFFF, excluded=()):
+    """返回 [0, upper] 内不属于 ranges/excluded 的补集区间（合并相邻段）。"""
+    blocked = _merge_ranges(tuple(ranges) + tuple(excluded))
+    out = []
+    cursor = 0
+    for start, end in blocked:
+        if end < 0 or start > upper:
+            continue
+        if start > cursor:
+            out.append((cursor, min(start - 1, upper)))
+        cursor = max(cursor, end + 1)
+        if cursor > upper:
+            break
+    if cursor <= upper:
+        out.append((cursor, upper))
+    return tuple(out)
+
+
+def _format_unicode_range(ranges):
+    """区间列表 → CSS unicode-range 值（不含属性名）。"""
+    parts = []
+    for start, end in _merge_ranges(ranges):
+        if start == end:
+            parts.append(f"U+{start:X}")
+        else:
+            parts.append(f"U+{start:X}-{end:X}")
+    return ",".join(parts)
+
+
+CJK_FACE_RANGES = _merge_ranges(CJK_SCRIPT_RANGES + _PUA_RANGES)
+LATIN_FACE_RANGES = _complement_ranges(
+    CJK_SCRIPT_RANGES, excluded=((0xD800, 0xDFFF),))  # 排除代理区
+CJK_FACE_UNICODE_RANGE = _format_unicode_range(CJK_FACE_RANGES)
+LATIN_FACE_UNICODE_RANGE = _format_unicode_range(LATIN_FACE_RANGES)
+
+
 # 三个注入目标。
 # 主界面标题是稳定的；QuickAccess / MainMenu 在 Steam 里永远带动态后缀
 # （实测 QuickAccess_uid2 … QuickAccess_uid236，随 CEF 上下文创建自增），

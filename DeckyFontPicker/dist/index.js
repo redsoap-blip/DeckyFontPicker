@@ -59,6 +59,7 @@
      * @property {Object|null} cjk
      * @property {boolean} cjk_split
      * @property {boolean} synth_weight_none
+     * @property {boolean} auto_update_map
      * @property {boolean} preview
      * @property {number} preview_level
      * @property {number} expand_level
@@ -242,6 +243,8 @@
             "splitMode": "按语言注入",
             "subSynth": "禁用假加粗",
             "subItalic": "斜体",
+            "autoUpdateMap": "自动更新 UI 映射",
+            "autoUpdateMapNote": "开启后每次启动会联网检查并更新 UI 映射；关闭后只读本地缓存，仍可手动点「更新 UI 映射」。",
             "previewSamples": "字体预览样张",
             "levelOff": "关闭",
             "notchA": "单行",
@@ -364,6 +367,8 @@
             "splitMode": "Split by language",
             "subSynth": "Disable synthetic bold",
             "subItalic": "Italic",
+            "autoUpdateMap": "Auto-update UI mapping",
+            "autoUpdateMapNote": "When on, checks for UI mapping updates once per launch; when off, only uses the local cache (manual update still works).",
             "previewSamples": "Font preview samples",
             "levelOff": "Off",
             "notchA": "Compact",
@@ -486,6 +491,8 @@
             "splitMode": "言語別に適用",
             "subSynth": "疑似太字を無効化",
             "subItalic": "",
+            "autoUpdateMap": "UI マッピングを自動更新",
+            "autoUpdateMapNote": "オンにすると起動ごとに UI マッピングを確認・更新します。オフの場合はローカルキャッシュのみ使用します（手動更新は可能）。",
             "previewSamples": "フォントプレビュー",
             "levelOff": "オフ",
             "notchA": "コンパクト",
@@ -608,6 +615,8 @@
             "splitMode": "언어별 적용",
             "subSynth": "가짜 굵게 사용 안 함",
             "subItalic": "",
+            "autoUpdateMap": "UI 매핑 자동 업데이트",
+            "autoUpdateMapNote": "켜면 시작할 때마다 UI 매핑을 확인·업데이트합니다. 끄면 로컬 캐시만 사용합니다(수동 업데이트는 가능).",
             "previewSamples": "글꼴 미리보기",
             "levelOff": "끄기",
             "notchA": "컴팩트",
@@ -1840,6 +1849,7 @@
         var splitOn = !!(state && state.cjk_split);
         var synthNone = !!(state && state.synth_weight_none);
         var italic = !!(state && state.italic);
+        var autoUpdateMap = !!(state && state.auto_update_map);
         // 字体预览样张档位：0 关闭 / 1 方案 A / 2 方案 B（兼容旧布尔 preview 键，缺省视为 2）
         var previewLevel = 2;
         var expandLevel = 1;  // 已取消开关，恒展开（与原勾选时行为一致）
@@ -1928,6 +1938,15 @@
                 setInjecting(false);
                 liveAction = { slot: null, family: null, phase: "done", at: Date.now() };
                 startSettle();
+            });
+        }
+
+        function toggleAutoUpdateMap() {
+            if (busy) return;
+            setLastError("");
+            setBusy(true);
+            call("set_auto_update_map", { enabled: !autoUpdateMap }).then(function () {
+                setBusy(false);
             });
         }
 
@@ -3029,6 +3048,16 @@
                     disabled: busy,
                     useToggleRail: true,
                     onChange: toggleSplit,
+                })
+            ),
+            h(deckyFrontendLib.PanelSectionRow, { key: "fp-map:autoupdate" },
+                h(deckyFrontendLib.ToggleField, {
+                    label: t("autoUpdateMap"),
+                    description: t("autoUpdateMapNote"),
+                    checked: autoUpdateMap,
+                    disabled: busy,
+                    useToggleRail: true,
+                    onChange: toggleAutoUpdateMap,
                 })
             ),
             h(deckyFrontendLib.PanelSectionRow, { key: "fp-map:refresh" },

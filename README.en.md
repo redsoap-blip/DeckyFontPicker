@@ -8,16 +8,16 @@
 
 A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that applies any font already installed on your Steam Deck to the Steam Big Screen UI — Home, MainMenu, the Quick Access Menu, and notification toasts such as friend-online popups. It never writes to `~/homebrew/themes` and does not need CSS Loader: styles go in through Decky's own `inject_css_into_tab` and are removed again when you restore the default.
 
-**Current version: 2.3.1.** Two packages are available: `DeckyFontPicker-2.3.1.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-2.3.1-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
+**Current version: 2.3.2.** Two packages are available: `DeckyFontPicker-2.3.2.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-2.3.2-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
 
-### What's new in 2.3.1
+### What's new in 2.3.2
 
-- **Free-form custom slots**: region slots support custom selectors, descendant filtering and priority, with CSS synthesized per section before injection; page scopes expand to six — Home / Main Menu / Quick Access / Notification toasts / Shell / Unconfirmed, with Shell and Unconfirmed rules merged into each page.
-- **Italic support**: a global *Italic* switch (acts as the master switch when no base font is set) plus a per-slot italic toggle; slot italics do not depend on the slot font and also apply to native Steam text. Italic clipping compensation is added so slanted glyphs are no longer cut off by containers.
-- **Automatic UI map updates**: a bundled DeckThemes component translation table detects the stable / beta channel automatically with separate caches; it is fetched once in the background per launch and reapplied automatically on change, with a manual "Update UI map" button in the editor's top-right corner.
-- **Expanded slot presets**: built-in presets corrected / extended for the current Steam build — 12 core + 56 extended, with new store-page candidates grouped under "Unconfirmed".
-- **Editor enhancements**: "Copy log / Export config / Import config" added to the top-right corner; header title and status hints relocated; the slot-card clear button is now a red ×; view and page are preserved across refreshes.
-- Panel-side features are unchanged from 2.0.
+- **True Latin / CJK independence**: with *Split by language* on, the Latin and CJK font families now divide glyphs strictly by character range. When only a CJK font is set and no Latin font is chosen, Latin text falls back to Steam's native Motiva Sans instead of being captured by the CJK font's Latin glyphs. Global injection (panel) and region injection (editor) now share the same rules.
+- **Real italic faces**: default-page fonts and slot fonts now register the font's own italic faces for global or per-slot italics (for example Sarasa Gothic Italic); synthetic oblique is used only when the font has no italic face at all.
+- **Default page fonts**: the region font editor gains a Default page where one set of default Latin / CJK fonts can be configured and inherited by slots on other pages when a script is unset; it can be reset independently.
+- **Auto-update UI mapping switch**: both the panel and the editor gain an *Auto-update UI mapping* toggle, off by default. When off, no automatic network check runs (local cache only; manual "Update UI mapping" still works); when on, it checks once per launch, avoiding extra data use for metered connections.
+- **Fixes**: global italic in region mode now prepares real italic faces for slot fonts; cache protection now covers default-page and italic face files.
+- All 2.3.1 features (free-form custom slots, italic support, automatic UI map updates, expanded slot presets and editor enhancements) are retained.
 
 ## Install
 
@@ -25,8 +25,8 @@ A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that 
 
    | Package | Best for | Dependency |
    | --- | --- | --- |
-   | `DeckyFontPicker-2.3.1.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
-   | `DeckyFontPicker-2.3.1-lite.zip` | Small archive (~225 KB), self-managed deps | system Python with `fontTools` importable |
+   | `DeckyFontPicker-2.3.2.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
+   | `DeckyFontPicker-2.3.2-lite.zip` | Small archive (~230 KB), self-managed deps | system Python with `fontTools` importable |
 
    Lite users install the dependency first (pick one):
 
@@ -109,6 +109,10 @@ DeckyFontPicker/fp/*.py
 
 - With `Split by language` on, A first opens Steam's native context menu ("Apply to Latin / Apply to Chinese"), pre-selected by the font's language: zh / ja / ko preselect Chinese, everything else preselects Latin. B cancels without writing anything.
 - Each slot is extracted and embedded separately. The Latin slot can have CJK and private-use glyphs stripped (the mask covers CJK unified ideographs, kana, Hangul, full-width forms, PUA and more), so CJK text always uses the CJK slot; Western punctuation (curly quotes, ellipsis, middle dot) is always rendered by the Latin slot.
+- With split on, Latin and CJK are divided strictly by character range: Latin punctuation / digits / Western symbols use the Latin slot, while CJK ideographs / kana / Hangul / CJK punctuation / full-width forms use the CJK slot; global injection and region injection share the same rules.
+- When only the CJK slot is set and the Latin slot is empty, Latin text falls back to Steam's native `Motiva Sans` instead of being captured by the CJK font's Latin glyphs.
+- Italic text prefers the font's own real italic faces (for example Sarasa Gothic Italic); synthetic oblique is used only when the font has no italic face.
+- The Default page holds one set of default Latin / CJK fonts, inherited by slots on other pages for any unset script; a slot's own font overrides the default.
 - When the CJK slot is empty and the Latin slot really was stripped, the full version of the Latin font is registered under the internal family `DeckyFontPicker-Full` to fill the CJK position of the stack.
 - Turning split off clears both slots (including the injection bookkeeping) and tears the current injection down; turning it back on leaves both slots empty, so you pick again.
 - If stripping fails for the Latin font, the original font is used and a red warning appears under the card: it may cover the CJK slot, and a Latin-only font fixes it.
@@ -121,6 +125,7 @@ DeckyFontPicker/fp/*.py
 - `Expand preview on focus`: focusing a font row expands a large Latin / Chinese / Japanese / Korean sample inside the row; always on, no switch.
 - `Disable synthetic bold`: on by default; adds `font-synthesis-weight: none` to the injected rule so fonts without a bold face are no longer emboldened synthetically. Independent of split and always visible.
 - `Split by language`: the master switch described above.
+- `Auto-update UI mapping`: off by default; when on, checks the DeckThemes mapping once per launch; when off, only uses the local cache. Manual "Update UI mapping" always works.
 - `Restore Steam default font`: removes the injection from the three targets and the toasts and clears both slots, without touching any switch. It is the standalone button near the bottom of the panel.
 - `Copy log`: reads the tail of the newest log (up to 200 lines) and puts it on the clipboard for bug reports.
 - A read-only debug-port line: `Debug port <port> · N tabs`, replaced by a red note while the port is not ready. The panel has no CEF toggle — Decky Loader guarantees the port and the plugin only reports its state.
@@ -130,7 +135,7 @@ DeckyFontPicker/fp/*.py
 - Entry: the local editor address shown in the panel (`http://127.0.0.1:.../config?token=...`). The service binds only to `127.0.0.1` and is reachable from this machine only; click the address to copy it, and Refresh link invalidates the old address and issues a new one.
 - Two views switched from the header (the position is remembered across refreshes): **Fonts** (global injection) and **Region fonts** (per-region slots).
 - Fonts view: the left column holds Global font and Other settings (Split by language, Disable synthetic bold, preview / face cache limits), the middle column is the font library (All / History / Favorites / Latin / CJK category pills, instant search, sort by time or name, two-line samples per row), and the right column shows the live specimen (regular / bold, Chinese / Japanese / Korean; specimens use real observed UI text).
-- Region fonts view: the left column picks the page (Home / MainMenu / Quick Access / Notification toasts), the middle column lists the Custom slot cards, and the right column is the Observed region library.
+- Region fonts view: the left column picks the page (Default / Home / MainMenu / Quick Access / Notification toasts / Shell), the middle column lists the Custom slot cards (per-slot italic toggle; the Default page shows the default-font card), and the right column is the Observed region library.
 - Slot cards: each shows the region name (read-only for system-detected regions) and the slot font, with a real-text specimen rendered in the slot font (e.g. a game title, play time). The whole card is draggable for reordering (smooth in-list swaps); × deletes directly with no confirmation.
 - Observed region library: lists regions probed from the live UI with their observed text; ＋ turns one into a slot. Built-in base slots (e.g. whole-page font) return to the library when deleted and can be restored with one click.
 - Other settings and cache limits share one panel across both views; refreshing (F5) returns to the previous view and page without flashing the home page.

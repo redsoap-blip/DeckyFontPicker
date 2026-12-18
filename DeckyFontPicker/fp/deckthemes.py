@@ -10,7 +10,8 @@ CSS Loader 的自动修复机制：DeckThemes 把 Steam 客户端历代改名的
 - 拉取 stable.json（测试版用 beta.json），缓存到 `RUNTIME_DIR/css_translations.json`
   （beta 缓存为 `css_translations_beta.json`）；每个进程首次取表时后台查一次
   （不做 24h 周期轮询，Steam 更新后由用户点编辑器「更新 UI 映射」按钮走 refresh_now
-  手动刷新）；离线/失败沿用缓存；
+  手动刷新）；离线/失败沿用缓存；state.auto_update_map=false 时不做自动联网检查
+  （只读本地缓存，手动刷新不受影响）；
 - 表来源按 Steam 分支自动选择（旧环境变量 `DFP_TRANSLATIONS_BETA=1` 仍兼容，仅作
   开发覆盖）：与 CSS Loader 同款读 `~/.steam/steam/package/beta`，内容不是
   `steamdeck_stable` 即按测试版处理；
@@ -215,18 +216,36 @@ def _refresh_worker(channel, manual=False):
         log(f"[DeckThemes] 拉取翻译表失败（沿用缓存/原 selector）：{exc}")
 
 
+def _auto_update_enabled():
+    """state.auto_update_map（缺省关）；读 state 失败时按关处理，不联网。"""
+    try:
+        from .state import read_state
+        return bool(read_state().get("auto_update_map", False))
+    except Exception:
+        return False
+
+
+def trigger_auto_check():
+    """重新开启自动更新时调用：重置本进程检查标记并立即后台查一次（受失败退避约束）。"""
+    with _lock:
+        _state["checked"] = False
+    return get_mapping()
+
+
 def get_mapping(refresh=False, wait=False):
     """返回当前映射快照。每个进程首次调用时后台查一次表（非周期轮询）；
-    refresh=True（手动按钮/refresh_now）强制拉一次。不阻塞 CSS 生成。"""
+    refresh=True（手动按钮/refresh_now）强制拉一次。不阻塞 CSS 生成。
+    state.auto_update_map=false 时跳过自动联网检查，仍加载本地缓存。"""
     channel = resolve_channel()
+    auto = _auto_update_enabled()
     for attempt in range(2):
         now = time.time()
         with _lock:
             _load_cache_locked(channel)
             retry_ok = (now - _state["last_try"] > RETRY_BACKOFF)
             manual = bool(refresh)
-            # 只在「本进程还没查过」时自动后台查一次；不再按 24h TTL 周期刷新
-            need = manual or ((not _state["checked"]) and retry_ok)
+            # 只在「本进程还没查过」且允许自动更新时后台查一次；不再按 24h TTL 周期刷新
+            need = manual or (auto and (not _state["checked"]) and retry_ok)
             if need and not _state["loading"]:
                 _state["loading"] = True
                 _state["checked"] = True
@@ -266,6 +285,7 @@ def get_status():
             "channel": channel,
             "last_channel": _state.get("last_channel"),
             "steam_beta": steam_beta_active(),
+            "auto_update": _auto_update_enabled(),
         }
 
 

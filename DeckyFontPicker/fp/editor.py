@@ -43,6 +43,7 @@ _CONFIG_POST_ROUTES = {
     "/config/api/set_cjk_font": "set_cjk_font",
     "/config/api/set_split_options": "set_split_options",
     "/config/api/set_italic": "set_italic",
+    "/config/api/set_auto_update_map": "set_auto_update_map",
     "/config/api/set_face_cache_mb": "set_face_cache_mb",
     "/config/api/clear_font_cache": "clear_font_cache",
     "/config/api/toggle_favorite": "toggle_favorite",
@@ -52,6 +53,7 @@ _CONFIG_POST_ROUTES = {
     "/config/api/preview_font": "preview_font",
     # 分区注入（区域字体）
     "/config/api/set_region_font": "set_region_font",
+    "/config/api/set_default_font": "set_default_font",
     "/config/api/reset_region": "reset_region",
     "/config/api/reset_region_page": "reset_region_page",
     "/config/api/clear_base_font": "clear_base_font",
@@ -87,6 +89,7 @@ _CONFIG_REQUIRED = {
     "set_cjk_font": ("family",),
     "set_split_options": (),
     "set_italic": ("enabled",),
+    "set_auto_update_map": ("enabled",),
     "set_face_cache_mb": (),
     "clear_font_cache": (),
     "toggle_favorite": ("family",),
@@ -97,6 +100,7 @@ _CONFIG_REQUIRED = {
     # 分区注入：page / region / script 三个枚举必填（值合法性在 RPC 层校验）；
     # set_region_font 的 family 可省（省略 = 清除该槽）
     "set_region_font": ("page", "region", "script"),
+    "set_default_font": ("script",),
     "reset_region": ("page", "region"),
     "reset_region_page": ("page",),
     "clear_base_font": (),
@@ -276,6 +280,8 @@ def _build_rpc_coro(plugin, rpc_name, doc):
             preview=doc.get("preview"), preview_cache_mb=doc.get("preview_cache_mb"))
     if rpc_name == "set_italic":
         return plugin.set_italic(doc.get("enabled"))
+    if rpc_name == "set_auto_update_map":
+        return plugin.set_auto_update_map(doc.get("enabled"))
     if rpc_name == "set_face_cache_mb":
         return plugin.set_face_cache_mb(doc.get("value"))
     if rpc_name == "clear_font_cache":
@@ -292,6 +298,8 @@ def _build_rpc_coro(plugin, rpc_name, doc):
     if rpc_name == "set_region_font":
         return plugin.set_region_font(
             doc.get("page"), doc.get("region"), doc.get("script"), doc.get("family"))
+    if rpc_name == "set_default_font":
+        return plugin.set_default_font(doc.get("script"), doc.get("family"))
     if rpc_name == "reset_region":
         return plugin.reset_region(doc.get("page"), doc.get("region"))
     if rpc_name == "reset_region_page":
@@ -1365,6 +1373,14 @@ _EDITOR_HTML = r"""<!doctype html>
     font-size: 0.8125rem;
   }
   .slot-empty button { margin-inline-start: 0.5rem; min-block-size: 1.9rem; font-size: 0.75rem; }
+  /* 默认页卡片：单张占满列表宽，不参与拖拽 */
+  .slot-card--default { grid-column: 1 / -1; cursor: default; }
+  .slot-default__hint {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.75rem;
+    line-height: 1.5;
+  }
 
   .region-badge {
     display: inline-block;
@@ -2128,6 +2144,23 @@ _EDITOR_HTML = r"""<!doctype html>
     .specimen__line--zh { font-size: 1.125rem; }
   }
 
+  /* 矮窗口：压缩分区视图左栏的上下间距，让页面列表与设置面板不用滚动即可完整显示 */
+  @media (max-height: 46rem) {
+    .layout--slots .column--left { gap: 0.5rem; }
+    .column--left > .panel--pages { padding: 0.5rem 0.75rem; }
+    .region-pages { gap: 0.125rem; }
+    .region-page { min-block-size: 1.875rem; padding-block: 0.15rem; }
+    .region-page input[type="radio"] { inline-size: 1.25rem; block-size: 1.25rem; }
+    .tune-panel { padding: 0.55rem 0.75rem 0.625rem; gap: 0.15rem 0.75rem; }
+    .tune-toggles { gap: 0.05rem; }
+    .tune-toggle label { line-height: 1.35; }
+    .tune-head > label { line-height: 1.25; }
+    .tune-field { gap: 0.05rem; }
+    .tune-range input[type="range"] { block-size: 1.3rem; }
+    .tune-range output { line-height: 1.2; }
+    .tune-clear { min-block-size: 1.45rem; padding-block: 0.1rem; }
+  }
+
   @media (max-width: 40rem) {
     .brand__mark { inline-size: 2.5rem; block-size: 2.5rem; font-size: 1.25rem; }
     .fam-row { grid-template-columns: auto minmax(0, 1fr) auto; }
@@ -2220,6 +2253,10 @@ _EDITOR_HTML = r"""<!doctype html>
           <input type="checkbox" id="ctlItalic">
           <label for="ctlItalic">斜体</label>
         </div>
+        <div class="tune-toggle" title="开启后每次启动会联网检查 DeckThemes 映射；关闭后只读本地缓存，仍可手动更新">
+          <input type="checkbox" id="ctlAutoMap">
+          <label for="ctlAutoMap">自动更新 UI 映射</label>
+        </div>
       </div>
       <div class="tune-field">
         <div class="tune-head">
@@ -2295,6 +2332,11 @@ _EDITOR_HTML = r"""<!doctype html>
   <aside class="column column--left">
     <section class="panel panel--pages" aria-label="页面作用域">
       <div class="region-pages" role="radiogroup" aria-label="页面作用域">
+        <label class="region-page">
+          <input type="radio" name="regionPage" value="default">
+          <span class="region-page__name">默认页</span>
+          <span class="region-page__id">default</span>
+        </label>
         <label class="region-page">
           <input type="radio" name="regionPage" value="main">
           <span class="region-page__name">首页</span>
@@ -2785,6 +2827,7 @@ _EDITOR_HTML = r"""<!doctype html>
     syncCheck("ctlSplit", !!data.cjk_split, force);
     syncCheck("ctlSynth", data.synth_weight_none !== false, force);  // 缺省=开（后端口径）
     syncCheck("ctlItalic", !!data.italic, force);  // 缺省=关
+    syncCheck("ctlAutoMap", !!data.auto_update_map, force);  // 缺省=关
     // 预览卡与注入同口径消费禁合成开关：开=只有真实字重面参与匹配，关=允许合成
     document.body.classList.toggle("allow-synth", data.synth_weight_none === false);
     var specBox = document.querySelector(".specimen");
@@ -3383,6 +3426,7 @@ _EDITOR_HTML = r"""<!doctype html>
   // ---- 自定义槽视图：槽卡片列表 + 内嵌预览 ------------------------------- //
 
   var REGION_PAGES = [
+    { id: "default", name: "默认页" },
     { id: "main", name: "首页" },
     { id: "menu", name: "主菜单" },
     { id: "qam", name: "快捷访问" },
@@ -3444,11 +3488,16 @@ _EDITOR_HTML = r"""<!doctype html>
       "slot.rollbackConfirm": "确定回滚到旧配置？这会删除所有自定义槽，旧 regions 配置将重新生效。",
       "slot.resetAll": "重置所有页面", "slot.resetPage": "重置本页",
       "slot.resetAllDone": "已重置所有页面槽字体，全局字体保留",
-      "slot.resetPageDone": "已重置本页槽字体", "slot.preview": "预览", "slot.advanced": "高级", "slot.hideAdvanced": "收起高级",
+      "slot.resetPageDone": "已重置本页槽字体", "slot.resetDefault": "重置默认", "slot.resetDefaultDone": "已重置默认页字体",
+      "slot.defaultTitle": "默认字体",
+      "slot.defaultHint": "默认页只配置一套默认字体：其他页面的槽位未设置某脚本字体时跟随这里的设置；槽自身已设置的字体会覆盖默认，未设置的脚本继续跟随默认。",
+      "slot.defaultInherited": "跟随默认页字体",
+      "slot.preview": "预览", "slot.advanced": "高级", "slot.hideAdvanced": "收起高级",
       "slot.selectorCount": "共 {n} 条", "slot.selectorInvalid": "含非法字符 { } ; @，已忽略该行",
       "slot.presetTitle": "从预设库添加", "slot.presetAdd": "添加所选", "slot.presetHint": "预设来自实测证据，默认不启用；添加后可自行调整。",
       "zoneLib.title": "注入区域库", "zoneLib.hint": "点击 ＋ 添加到槽列表，添加后在左侧卡片查看与预览", "zoneLib.hintPage": " 的注入区域，点 ＋ 加入", "zoneLib.emptyPage": "此页面暂无可用区域预设",
       "zoneLib.add": "＋", "zoneLib.added": "✓", "zoneLib.empty": "暂无可用区域预设", "zoneLib.groupAny": "通用",
+      "zoneLib.defaultHint": "默认页只配置默认字体", "zoneLib.defaultEmpty": "默认页只配置默认字体，无需添加槽位",
       "slot.allPages": "所有页面", "slot.save": "保存", "slot.cancel": "取消", "slot.addDone": "已添加槽",
       "err.badSlotId": "槽 id 非法", "err.builtinImmutable": "内置槽不可变",
       "err.emptySelector": "selector 不能为空", "err.badPageScope": "页面作用域非法",
@@ -3488,11 +3537,16 @@ _EDITOR_HTML = r"""<!doctype html>
       "slot.rollbackConfirm": "Roll back to old config? All custom slots will be removed.",
       "slot.resetAll": "Reset all pages", "slot.resetPage": "Reset page",
       "slot.resetAllDone": "All page slot fonts reset; global font kept",
-      "slot.resetPageDone": "This page's slot fonts reset", "slot.preview": "Preview", "slot.advanced": "Advanced", "slot.hideAdvanced": "Hide advanced",
+      "slot.resetPageDone": "This page's slot fonts reset", "slot.resetDefault": "Reset default", "slot.resetDefaultDone": "Default page fonts reset",
+      "slot.defaultTitle": "Default fonts",
+      "slot.defaultHint": "The Default page holds one set of default fonts: slots on other pages inherit it for any script left unset; a slot's own font overrides the default, while unset scripts still follow it.",
+      "slot.defaultInherited": "Inherited from Default page",
+      "slot.preview": "Preview", "slot.advanced": "Advanced", "slot.hideAdvanced": "Hide advanced",
       "slot.selectorCount": "{n} total", "slot.selectorInvalid": "Line ignored: illegal chars { } ; @",
       "slot.presetTitle": "Add from presets", "slot.presetAdd": "Add selected", "slot.presetHint": "Presets come from verified evidence and are disabled by default.",
       "zoneLib.title": "Injection zone library", "zoneLib.hint": "Click + to add a slot; view and preview it in the card after adding", "zoneLib.hintPage": " zones, click + to add", "zoneLib.emptyPage": "No presets for this page",
       "zoneLib.add": "+", "zoneLib.added": "✓", "zoneLib.empty": "No zone presets available", "zoneLib.groupAny": "Any page",
+      "zoneLib.defaultHint": "The Default page only configures default fonts", "zoneLib.defaultEmpty": "The Default page only configures default fonts; no slots to add",
       "slot.allPages": "All pages", "slot.save": "Save", "slot.cancel": "Cancel", "slot.addDone": "Slot added",
       "err.badSlotId": "Invalid slot id", "err.builtinImmutable": "Built-in slot is immutable",
       "err.emptySelector": "Selector cannot be empty", "err.badPageScope": "Invalid page scope",
@@ -3525,7 +3579,7 @@ _EDITOR_HTML = r"""<!doctype html>
   var regionPage = "main";
   try {
     var savedPage = localStorage.getItem("fp-editor-page");
-    if (savedPage === "main" || savedPage === "menu" || savedPage === "qam" || savedPage === "toast" || savedPage === "shell" || savedPage === "unknown") {
+    if (savedPage === "default" || savedPage === "main" || savedPage === "menu" || savedPage === "qam" || savedPage === "toast" || savedPage === "shell" || savedPage === "unknown") {
       regionPage = savedPage;
     }
   } catch (e) { /* 隐私模式忽略 */ }
@@ -3609,15 +3663,28 @@ _EDITOR_HTML = r"""<!doctype html>
     // 兜底：槽自己的名字（真实文字；绝不显示虚构的通用样张）
     return { latin: String(slot.name || slot.id || ""), cjk: "" };
   }
-  // 预览字体：底座压制时走全局字体；未启用/无声明时回落 Steam 原生。
-  // 槽的声明字体：新结构在 declared.latin/cjk，老结构在 font_latin/font_cjk。
-  function slotFont(slot, script) {
+  // 槽自身声明的字体：新结构在 declared.latin/cjk，老结构在 font_latin/font_cjk。
+  function slotDeclaredFont(slot, script) {
     if (!slot) return null;
     var d = slot.declared;
     if (d && typeof d === "object" && d[script]) return d[script];
+    return script === "cjk" ? (slot.font_cjk || null) : (slot.font_latin || null);
+  }
+  // 默认页字体（其他页槽位未设置某脚本字体时回退到它）。
+  function defaultFontOf(data, script) {
+    var s = slotStateOf(data);
+    var d = s && s.default_font;
+    if (d && typeof d === "object" && typeof d[script] === "string" && d[script]) return d[script];
+    return null;
+  }
+  // 生效字体：槽自身声明优先，未设置时跟随默认页（后端已把默认回退写进 effective）。
+  function slotFont(slot, script) {
+    if (!slot) return null;
+    var own = slotDeclaredFont(slot, script);
+    if (own) return own;
     var e = slot.effective;
     if (e && typeof e === "object" && e[script]) return e[script];
-    return script === "cjk" ? (slot.font_cjk || null) : (slot.font_latin || null);
+    return null;
   }
 
   function slotPreviewFont(data, slot, script) {
@@ -3628,7 +3695,7 @@ _EDITOR_HTML = r"""<!doctype html>
     }
     if (script === "cjk" && !slotSplit(data)) return null;
     if (script === "cjk" && slot.script_split === false) return null;
-    return slotFont(slot, script);
+    return slotFont(slot, script) || defaultFontOf(data, script);
   }
   function slotVerifyKey(result) {
     if (result === "precise") return "slot.verify.precise";
@@ -4097,10 +4164,11 @@ _EDITOR_HTML = r"""<!doctype html>
       // 按钮文案：去掉冗余的"选择字体"前缀，直接显示 脚本：字体名
       var btn = node("button", "ghost slot-font-btn");
       btn.type = "button";
-      // 清按钮只对槽自身声明的字体才有意义：全局压制时显示全局字体但没什么可清，
-      // 所以 data-set 和 clear 按钮都只看槽自身声明，不看全局继承
-      var hasOwn = slotFont(slot, f[0]);
+      // 清按钮只对槽自身声明的字体才有意义：全局压制/默认页继承时显示生效字体但没什么可清，
+      // 所以 data-set 和 clear 按钮都只看槽自身声明，不看全局继承或默认页回退
+      var hasOwn = slotDeclaredFont(slot, f[0]);
       if (hasOwn) btn.setAttribute("data-set", "1");
+      else if (family && !slotBaseActive(data)) btn.title = slotText("slot.defaultInherited");
       if (slotSplit(data)) btn.appendChild(node("b", null, slotText(f[1]) + "："));
       btn.appendChild(node("span", null, family || SLOT_NATIVE));
       btn.addEventListener("click", function () { openSlotPicker(slot.id, f[0]); });
@@ -4169,12 +4237,89 @@ _EDITOR_HTML = r"""<!doctype html>
     return li;
   }
 
+  // 默认页卡片：一套默认字体（西文 / 中日韩）；其他页槽位未设置的脚本回退到这里。
+  function makeDefaultCard(data) {
+    var li = node("li", "slot-card slot-card--default");
+    var head = node("div", "slot-card__head");
+    var nameText = node("span", "slot-card__name slot-card__name--static");
+    nameText.textContent = slotText("slot.defaultTitle");
+    head.appendChild(nameText);
+    li.appendChild(head);
+    li.appendChild(node("p", "slot-default__hint", slotText("slot.defaultHint")));
+
+    var fonts = node("div", "slot-card__fonts");
+    var fontRows = slotSplit(data) ? [["latin", "slot.fontLatin"], ["cjk", "slot.fontCjk"]]
+      : [["latin", "slot.fontLatin"]];
+    fontRows.forEach(function (f) {
+      var family = defaultFontOf(data, f[0]);
+      var btn = node("button", "ghost slot-font-btn");
+      btn.type = "button";
+      if (family) btn.setAttribute("data-set", "1");
+      if (slotSplit(data)) btn.appendChild(node("b", null, slotText(f[1]) + "："));
+      btn.appendChild(node("span", null, family || SLOT_NATIVE));
+      btn.addEventListener("click", function () { openDefaultPicker(f[0]); });
+      var box = node("div", "slot-font-box");
+      if (family) box.setAttribute("data-set", "1");
+      box.appendChild(btn);
+      if (family) {
+        var clearText = slotSplit(data)
+          ? slotText("slot.clearFontFor").replace("{0}", slotText(f[1]))
+          : slotText("slot.clearFont");
+        var clr = node("button", "slot-clear-x");
+        clr.type = "button";
+        clr.title = clearText;
+        clr.setAttribute("aria-label", clearText + (family ? "：" + family : ""));
+        var xsvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        xsvg.setAttribute("viewBox", "0 0 12 12");
+        xsvg.setAttribute("aria-hidden", "true");
+        [[2,2,10,10],[10,2,2,10]].forEach(function (ln) {
+          var path = document.createElementNS("http://www.w3.org/2000/svg", "line");
+          path.setAttribute("x1", String(ln[0])); path.setAttribute("y1", String(ln[1]));
+          path.setAttribute("x2", String(ln[2])); path.setAttribute("y2", String(ln[3]));
+          xsvg.appendChild(path);
+        });
+        clr.appendChild(xsvg);
+        clr.addEventListener("click", function () {
+          post("set_default_font", { script: f[0], family: null }, "已清除默认字体");
+        });
+        box.appendChild(clr);
+      }
+      fonts.appendChild(box);
+    });
+    li.appendChild(fonts);
+
+    var preview = node("div", "slot-preview");
+    var text = node("p", "slot-preview__text");
+    if (!!data.italic) text.style.fontStyle = "italic";
+    var latin = defaultFontOf(data, "latin");
+    var cjk = slotSplit(data) ? defaultFontOf(data, "cjk") : null;
+    var sl = node("span", null, "Last played today");
+    if (latin) sl.style.fontFamily = cssFamily(latin);
+    text.appendChild(sl);
+    var sc = node("span", "cjk", "上次游玩：今天 09:12");
+    var cjkPv = cjk || latin;
+    if (cjkPv) sc.style.fontFamily = cssFamily(cjkPv);
+    text.appendChild(sc);
+    preview.appendChild(text);
+    li.appendChild(preview);
+    return li;
+  }
+
   function renderRegionView(data) {
     if (!data) return;
     renderRegionPages(data);
-    var list = slotsForPage(data, regionPage);
     var host = el("slotList");
     host.textContent = "";
+    var resetBtn = el("resetSlotsPageBtn");
+    if (resetBtn) {
+      resetBtn.textContent = regionPage === "default"
+        ? slotText("slot.resetDefault") : slotText("slot.resetPage");
+    }
+    if (regionPage === "default") {
+      host.appendChild(makeDefaultCard(data));
+      return;
+    }
+    var list = slotsForPage(data, regionPage);
     if (!list.length) {
       host.appendChild(node("li", "slot-empty", slotText("slot.empty")));
       return;
@@ -4253,13 +4398,19 @@ _EDITOR_HTML = r"""<!doctype html>
     host.textContent = "";
     // 跟随左侧选中页面：只列该页（或通用）的预设，页面即唯一作用域来源。
     var pageName = REGION_PAGE_BY_ID[regionPage] ? REGION_PAGE_BY_ID[regionPage].name : regionPage;
+    el("zoneLibTitle").textContent = slotText("zoneLib.title");
+    if (regionPage === "default") {
+      el("zoneLibCount").textContent = pageName;
+      el("zoneLibHint").textContent = slotText("zoneLib.defaultHint");
+      host.appendChild(node("li", "zone-lib__empty", slotText("zoneLib.defaultEmpty")));
+      return;
+    }
     var items = zonePresets.filter(function (preset) {
       var scope = preset && preset.page_scope;
       if (Object.prototype.toString.call(scope) !== "[object Array]" || !scope.length) return true;
       return scope.indexOf(regionPage) >= 0;
     });
     el("zoneLibCount").textContent = pageName + " · " + items.length + " 项";
-    el("zoneLibTitle").textContent = slotText("zoneLib.title");
     el("zoneLibHint").textContent = pageName + slotText("zoneLib.hintPage");
     if (!items.length) {
       host.appendChild(node("li", "zone-lib__empty", slotText("zoneLib.emptyPage")));
@@ -4352,14 +4503,34 @@ _EDITOR_HTML = r"""<!doctype html>
     input.focus();
   }
 
-  // 当前 picker 的目标字体：槽目标直接读 slot 的 font_latin/font_cjk
+  // 默认页卡片字体按钮：目标为 default_script，提交走 set_default_font。
+  function openDefaultPicker(script) {
+    regionPickerTarget = { default_script: script };
+    regionPickerPick = null;
+    regionPickerFamLang = "all";
+    bindRegionPickerLangOnce();
+    syncRegionPickerLang();
+    var target = slotText("slot.defaultTitle");
+    if (slotSplit(latest)) target += " · " + (script === "latin" ? "西文" : "中日韩");
+    el("regionPickerTarget").textContent = target;
+    var input = el("regionPickerSearch");
+    input.value = "";
+    renderRegionPickerList("");
+    var dlg = el("regionPicker");
+    if (typeof dlg.showModal === "function") dlg.showModal();
+    else dlg.setAttribute("open", "");
+    input.focus();
+  }
+
+  // 当前 picker 的目标字体：槽目标直接读槽自身声明，默认页目标读 default_font
   function pickerCurrentFamily() {
     var t = regionPickerTarget;
     if (!t) return null;
+    if (t.default_script) return defaultFontOf(latest, t.default_script);
     if (t.slot_id) {
       var slot = slotById(latest, t.slot_id);
       if (!slot) return null;
-      return t.script === "cjk" ? slot.font_cjk : slot.font_latin;
+      return slotDeclaredFont(slot, t.script);
     }
     var s = regionSlotOf(latest, t.page, t.region);
     return (s && s.declared && s.declared[t.script]) || null;
@@ -4461,6 +4632,10 @@ _EDITOR_HTML = r"""<!doctype html>
     var family = regionPickerPick;
     if (!t || !family) return;
     closeRegionPicker();
+    if (t.default_script) {
+      post("set_default_font", { script: t.default_script, family: family }, "已设置默认字体 = " + family);
+      return;
+    }
     if (t.slot_id) {
       post("set_slot_font", { id: t.slot_id, script: t.script, family: family }, "已设置字体 = " + family);
       return;
@@ -4540,6 +4715,10 @@ _EDITOR_HTML = r"""<!doctype html>
     post("set_italic", { enabled: this.checked },
       this.checked ? "「斜体」已开启" : "「斜体」已关闭");
   });
+  el("ctlAutoMap").addEventListener("change", function () {
+    post("set_auto_update_map", { enabled: this.checked },
+      this.checked ? "「自动更新 UI 映射」已开启" : "「自动更新 UI 映射」已关闭（仅手动更新时联网）");
+  });
   // 预览缓存滑块（§2.5.4 同 face 缓存口径）：input 更新 aria-valuetext/output，change 才提交
   el("ctlPvCache").addEventListener("input", function () {
     syncPvSlider(Number(this.value));
@@ -4602,7 +4781,8 @@ _EDITOR_HTML = r"""<!doctype html>
     post("reset_regions_all", {}, slotText("slot.resetAllDone"));
   });
   el("resetSlotsPageBtn").addEventListener("click", function () {
-    post("reset_region_page", { page: regionPage }, slotText("slot.resetPageDone"));
+    var msg = regionPage === "default" ? slotText("slot.resetDefaultDone") : slotText("slot.resetPageDone");
+    post("reset_region_page", { page: regionPage }, msg);
   });
 
   // ---- 主题单按钮：点击循环；方向键也可切换，Enter/Space 走原生 click ----
