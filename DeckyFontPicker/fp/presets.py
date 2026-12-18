@@ -22,9 +22,9 @@ from __future__ import annotations
 
 import copy
 
-PRESETS_VERSION = "slot-presets-1"
-PRESETS_SOURCE = "hash-registry-VERIFIED.json"
-PRESETS_CHECKED_AT = "2026-12-13"
+PRESETS_VERSION = "slot-presets-2"
+PRESETS_SOURCE = "hash-registry-VERIFIED.json + 2026-12-18 live CDP rescan"
+PRESETS_CHECKED_AT = "2026-12-18"
 
 
 def _v(result, note):
@@ -71,15 +71,15 @@ def _builtin_slot(sid, name, selectors, page_scope, verify_result, note,
 # --------------------------------------------------------------------------- #
 # 顺序即 UI 默认展示顺序；priority 在 normalize_slots 时按数组下标补齐。
 CORE_PRESETS = (
-    _slot("preset_game_title", "游戏标题", ['[class*="3CRLA"]'], ["main"],
-          "precise", "游戏名文字 148x24 18px/800"),
-    _slot("preset_game_time", "游戏时长", ['[class*="3DR9f"]'], ["main"],
-          "mis-hit", "命中 游戏时间：1,862.9 小时；mis-hit 归入专槽，不再错当标题"),
+    _slot("preset_game_title", "游戏标题", ['[class*="mD402PM9LNI"]'], ["main"],
+          "precise", "游戏名文字（2026-12-17 Steam 更新后 class，实机首页 6 个）"),
+    _slot("preset_game_time", "游戏时长", ['[class*="fm-HkOElLLc"]'], ["main"],
+          "mis-hit", "命中 游戏时间：1,862.9 小时（2026-12-17 更新后 class，实机 6 个）；归入专槽"),
     _slot("preset_button_text", "按钮文字",
-          ['[class*="31Jnn"]', '[class*="33cnX"]'], ["main"],
-          "precise", "菜单/选择/返回/开始游戏 按钮文字 12px/700（31Jnn/33cnX 已去重合并）"),
-    _slot("preset_hotkey_hint", "快捷键提示", ['[class*="223Oc"]'], ["main"],
-          "mis-hit", "命中 F1/Enter/Esc 快捷键提示；mis-hit 归入专槽，不再错当控件"),
+          ['[class*="YlC8r-Sh-6g-"]'], ["main"],
+          "precise", "操作按钮文字 开始游戏（2026-12-18 实机命中；旧 33cnX 已 0 命中）"),
+    _slot("preset_hotkey_hint", "快捷键提示", ['#Footer [class*="xq-Lll3Z1M8"]'], ["shell"],
+          "precise", "底栏按键图标 F1/Enter/Esc（壳层；2026-12-17 更新后 class，实机 4 个）"),
     _slot("preset_qam_panel_title", "QAM 面板标题",
           [".TabPanelHeader", '[class*="34nl5v"]'], ["qam"],
           "precise", "快速设置/通知 21px/700 面板标题；组合容器需 descendants=true",
@@ -92,23 +92,22 @@ CORE_PRESETS = (
           "precise", "没有新通知 16px/400"),
     _slot("preset_bigpic_button", "大屏字体按钮", ['[class*="dbACWB"]'], ["qam"],
           "precise", "更小/更大字体按钮基类（配合变体 hash）"),
+    # 壳层（顶栏/底栏：所有大屏页面常驻的公共 UI；2026-12-17 Steam 更新后实机 class）
+    _slot("preset_shell_clock", "顶栏时钟", ['#header [class*="JB0I-4VGcik"]'], ["shell"],
+          "precise", "顶栏时钟 20:17（2026-12-17 实机命中 1 个）"),
+    _slot("preset_shell_footer_text", "底栏提示文字", ['#Footer [class*="s041b-98ijs"]'], ["shell"],
+          "precise", "底栏提示文字 菜单/选项/选择/返回（实机命中 4 个）"),
 )
 
 
 # --------------------------------------------------------------------------- #
-# §2.3 内置默认槽（三区退化）：builtin_body / builtin_heading / builtin_control
+# §2.3 内置默认槽：仅 builtin_body（整页字体）
 # --------------------------------------------------------------------------- #
 # 提供「一键重建」的模板（plugin.rebuild_builtin 读它）。内置槽同样是默认送的
 # 预设，可删可改；这里只是来源标记，不是特权。page_scope=[] 表示全页。
 BUILTIN_SLOTS = (
     _builtin_slot("builtin_body", "整页字体", [], [], "verified",
                   "整页基线：html body,html body *；无 selector，删后走无基线分支"),
-    _builtin_slot("builtin_heading", "标题", ["h1,h2,h3,h4,h5,h6"], [], "verified",
-                  "首页语义 h1-h6（SELECTOR_REGISTRY main-heading-h）；组合后代需穿透",
-                  descendants=True),
-    _builtin_slot("builtin_control", "按钮控件",
-                  ["[role=button]", "[role=menuitem]", "[role=tab]"], [], "verified",
-                  "按页对应的 role 按钮/菜单项/页签容器；descendants=false 靠继承"),
 )
 
 
@@ -206,6 +205,124 @@ EXTENDED_PRESETS = (
     {"id": "ext_qam_status_b", "name": "QAM 状态文字 B", "selectors": ['[class*="_2Ri005W"]'],
      "page_scope": ["qam"], "verify_result": "unverified",
      "note": "状态文字配套 class（实机遍历抓取）", "category": "qam_status"},
+
+    # ---- 2026-12-18 长时间 CDP 复扫补入：首页 / 游戏详情 / 好友动态 ----
+    {"id": "ext_game_detail_title", "name": "详情页游戏名",
+     "selectors": ['[class*="-rLUGeiOB5k-"]', '[class*="xxrsRfi-CE0-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "游戏详情页游戏名（艾尔登法环 黑夜君临）；2026-12-18 CDP", "category": "game_detail"},
+    {"id": "ext_game_detail_time", "name": "详情页游戏时间",
+     "selectors": ['[class*="Ehg1my8PbA4-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "最近游戏时间：120.3 小时；2026-12-18 CDP", "category": "game_detail"},
+    {"id": "ext_library_link", "name": "在库中查看更多",
+     "selectors": ['[class*="vBiGF8lDUsk-"]', '[class*="OqQhJ0hOfMc-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "在库中 / 在库中查看更多内容；2026-12-18 CDP", "category": "game_detail"},
+    {"id": "ext_recent_games_heading", "name": "最近游戏栏目",
+     "selectors": ['[class*="y9ShD0nWsSA-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "首页「最近游戏」栏目标题；2026-12-18 CDP", "category": "home"},
+    {"id": "ext_news_title", "name": "新闻标题",
+     "selectors": ['[class*="_1PR9YJ1Ard0-"]', '[class*="QlMWzukoRRw-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "新闻卡片标题；2026-12-18 CDP", "category": "news"},
+    {"id": "ext_news_label", "name": "新闻分类",
+     "selectors": ['[class*="M5eNbinGTuM-"]', '[class*="qzVbdPhB8OM-"]',
+                   '[class*="MJ5B-nLHKGM-"]', '[class*="_6SjNuAtPi1M-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "新闻 / 重大更新 / 定期更新 标签；2026-12-18 CDP", "category": "news"},
+    {"id": "ext_friend_count", "name": "好友统计",
+     "selectors": ['[class*="_10fNm-qFdzw-"]', '[class*="JGvla4ojsWc-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "17 位好友最近玩过 / 4 位好友正在玩；2026-12-18 CDP", "category": "friends"},
+    {"id": "ext_activity_date", "name": "动态日期",
+     "selectors": ['[class*="xtBr-L5Owus-"]', '[class*="l03g-bF3byg-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "好友动态日期标题（12月13日）；2026-12-18 CDP", "category": "friends"},
+    {"id": "ext_activity_content", "name": "动态内容",
+     "selectors": ['[class*="csaudnUiIaQ-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "动态正文（玩原神玩的）；2026-12-18 CDP", "category": "friends"},
+    {"id": "ext_activity_time", "name": "动态时间",
+     "selectors": ['[class*="_67utDc9WeGQ-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "动态时间（2026年12月14日 @ 17:18）；2026-12-18 CDP", "category": "friends"},
+    {"id": "ext_load_more_activity", "name": "载入更多动态",
+     "selectors": ['[class*="VCubv9Yx4Q0-"]', '[class*="Q-Dm9chvlNI-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "载入更多动态按钮；2026-12-18 CDP", "category": "friends"},
+    {"id": "ext_publish_button", "name": "发布按钮",
+     "selectors": ['[class*="QGtfokYwNFU-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "发布按钮；2026-12-18 CDP", "category": "friends"},
+    {"id": "ext_last_run_label", "name": "最后运行日期（新）",
+     "selectors": ['[class*="uTs6uvkNsJc-"]', '[class*="_2a1N51LfkC0-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "最后运行日期 / 昨天；2026-12-18 CDP", "category": "game_detail"},
+    {"id": "ext_cloud_description", "name": "Steam 云说明",
+     "selectors": ['[class*="GtIfhcGyDJI-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "游戏属性弹窗 Steam 云说明；2026-12-18 CDP", "category": "dialog"},
+    {"id": "ext_update_size", "name": "更新体积 / 可用空间",
+     "selectors": ['[class*="KUevNICQUUg-"]', '[class*="XFZzei7uqFw-"]'],
+     "page_scope": ["unknown"], "verify_result": "observed",
+     "note": "6.9 MB / 11.89 MB 可用；2026-12-18 CDP", "category": "dialog"},
+
+    # ---- 2026-12-18 复扫补入：商店 / 欢迎页（语义 class 优先） ----
+    {"id": "ext_store_discount_pct", "name": "商店折扣百分比",
+     "selectors": [".discount_pct"], "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "-30% / -75%（语义 class）；2026-12-18 CDP", "category": "store"},
+    {"id": "ext_store_final_price", "name": "商店折后价",
+     "selectors": [".discount_final_price"], "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "¥ 208.60（语义 class）；2026-12-18 CDP", "category": "store"},
+    {"id": "ext_store_original_price", "name": "商店原价",
+     "selectors": [".discount_original_price"], "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "¥ 298.00（语义 class）；2026-12-18 CDP", "category": "store"},
+    {"id": "ext_store_discount_label", "name": "商店折扣说明",
+     "selectors": [".discount_aria_label"], "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "立省 30%…（语义 class）；2026-12-18 CDP", "category": "store"},
+    {"id": "ext_store_sale_box", "name": "商店折扣框",
+     "selectors": ['[class*="cnkoFkzVCby40gJ0jGGS4"]'],
+     "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "DeckThemes: StoreSaleDiscountBox（2026-12-18 新 class）", "category": "store"},
+    {"id": "ext_store_price_widget", "name": "商店价格组件",
+     "selectors": ['[class*="_2s-O5T3qJJYR2AUq4b9jIN"]'],
+     "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "DeckThemes: StoreSalePriceWidgetContainer（2026-12-18 新 class）", "category": "store"},
+    {"id": "ext_store_deep_dive_tag", "name": "商店标签",
+     "selectors": [".deep_dive_tag"], "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "类魂系列（语义 class）；2026-12-18 CDP", "category": "store"},
+    {"id": "ext_store_recommend_title", "name": "商店推荐标题",
+     "selectors": [".recommended_by_deep_dive_title"], "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "因为您玩过（语义 class）；2026-12-18 CDP", "category": "store"},
+    {"id": "ext_store_review_summary", "name": "商店评价",
+     "selectors": [".game_review_summary"], "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "褒贬不一（语义 class）；2026-12-18 CDP", "category": "store"},
+    {"id": "ext_store_curator_name", "name": "商店策展名",
+     "selectors": [".curator_capsule_name"], "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "Arc System Works（语义 class）；2026-12-18 CDP", "category": "store"},
+    {"id": "ext_store_tab_item_title", "name": "商店列表游戏名",
+     "selectors": [".tab_item_title"], "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "Stardew Valley（语义 class）；2026-12-18 CDP", "category": "store"},
+    {"id": "ext_store_tab_release_date", "name": "商店列表发行日期",
+     "selectors": [".tab_item_release_date"], "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "发行于: 2016 年 2 月 27 日（语义 class）；2026-12-18 CDP", "category": "store"},
+    {"id": "ext_store_section_title", "name": "商店栏目标题",
+     "selectors": [".home_section_title", ".home_section_subtitle"],
+     "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "1 折或更低 / 经典中的经典（语义 class）；2026-12-18 CDP", "category": "store"},
+    {"id": "ext_store_season_banner", "name": "商店活动横幅",
+     "selectors": [".home_seasonal_banner_title", ".home_seasonal_banner_button"],
+     "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "Steam 大奖 / 马上投票（语义 class）；2026-12-18 CDP", "category": "store"},
+    {"id": "ext_store_new_release_date", "name": "商店新品月份",
+     "selectors": [".top_new_releases_date"], "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "2026 年 11 月（语义 class）；2026-12-18 CDP", "category": "store"},
+    {"id": "ext_store_tab_content", "name": "商店 Tab 内容",
+     "selectors": [".tab_content", ".broadcast_live_stream_icon"],
+     "page_scope": ["unknown"], "verify_result": "precise",
+     "note": "热门新品 / 直播（语义 class）；2026-12-18 CDP", "category": "store"},
 )
 
 

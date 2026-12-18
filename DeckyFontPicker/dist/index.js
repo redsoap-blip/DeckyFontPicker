@@ -11,6 +11,9 @@
     // 已知边界(如实):面板卸载→重挂载间隙(~0.5-1s)注入中不可见(无实例可渲染),
     // 属固有;闭包路径完成时 done 镜像清除最多滞后一个轮询周期(300ms),不可感知。
     var liveAction = null; // { slot, family, phase: "running"|"done", at }
+    // 配置导入回包消息跨卸载：文件选择器打开时 QAM 面板卸载、关闭后重挂载，
+    // 导入回调对旧实例 setConfigMsg 无效；写这里由新实例挂载时取走显示（同 liveAction 思路）。
+    var liveConfigMsg = null; // { text, at }
 
     /**
      * 后端 payload 里单个字体族条目(与 main.py list_families 输出逐字段对齐)。
@@ -222,11 +225,23 @@
             "fontCacheCleared": "字体缓存已清除",
             "fontCacheClearFailed": "清除字体缓存失败",
             "copyLog": "复制日志",
+            "exportConfig": "导出配置",
+            "importConfig": "导入配置",
+            "exportConfigTip": "导出收藏 / 历史 / 字体等用户配置到 JSON 文件（保存到下载目录）",
+            "importConfigTip": "选择 JSON 配置文件导入（导入前会自动备份当前配置）",
+            "configExported": "配置已导出到 ",
+            "configImported": "配置已导入",
+            "configExportFail": "导出配置失败：",
+            "configImportFail": "导入配置失败：",
             "history.empty": "暂无使用记录",
-            "clearHistory": "清除历史字体记录",
-            "historyCleared": "已清除历史记录",
+            "slotActiveNotice": "分区注入生效中",
+            "refreshMap": "更新 UI 映射",
+            "mapRefreshing": "更新中…",
+            "mapRefreshed": "UI 映射已更新（{0} 条别名 / {1} 个组件）",
+            "mapRefreshFail": "更新 UI 映射失败：",
             "splitMode": "按语言注入",
             "subSynth": "禁用假加粗",
+            "subItalic": "斜体",
             "previewSamples": "字体预览样张",
             "levelOff": "关闭",
             "notchA": "单行",
@@ -332,11 +347,23 @@
             "fontCacheCleared": "Font cache cleared",
             "fontCacheClearFailed": "Failed to clear font cache",
             "copyLog": "Copy log",
+            "exportConfig": "Export config",
+            "importConfig": "Import config",
+            "exportConfigTip": "Export favorites / history / fonts and other user settings to a JSON file (saved to Downloads)",
+            "importConfigTip": "Choose a JSON config file to import (current config is backed up first)",
+            "configExported": "Config exported to ",
+            "configImported": "Config imported",
+            "configExportFail": "Failed to export config: ",
+            "configImportFail": "Failed to import config: ",
             "history.empty": "No history yet",
-            "clearHistory": "Clear font history",
-            "historyCleared": "History cleared",
+            "slotActiveNotice": "Slot injection active",
+            "refreshMap": "Update UI mapping",
+            "mapRefreshing": "Updating…",
+            "mapRefreshed": "UI mapping updated ({0} aliases / {1} components)",
+            "mapRefreshFail": "Failed to update UI mapping: ",
             "splitMode": "Split by language",
             "subSynth": "Disable synthetic bold",
+            "subItalic": "Italic",
             "previewSamples": "Font preview samples",
             "levelOff": "Off",
             "notchA": "Compact",
@@ -442,11 +469,23 @@
             "fontCacheCleared": "フォントキャッシュを消去しました",
             "fontCacheClearFailed": "フォントキャッシュの消去に失敗しました",
             "copyLog": "ログをコピー",
+            "exportConfig": "Export config",
+            "importConfig": "Import config",
+            "exportConfigTip": "Export favorites / history / fonts and other user settings to a JSON file (saved to Downloads)",
+            "importConfigTip": "Choose a JSON config file to import (current config is backed up first)",
+            "configExported": "Config exported to ",
+            "configImported": "Config imported",
+            "configExportFail": "Failed to export config: ",
+            "configImportFail": "Failed to import config: ",
             "history.empty": "記録はまだありません",
-            "clearHistory": "フォント履歴を消去",
-            "historyCleared": "履歴を消去しました",
+            "slotActiveNotice": "スロット注入が有効です",
+            "refreshMap": "UI マッピングを更新",
+            "mapRefreshing": "更新中…",
+            "mapRefreshed": "UI マッピングを更新しました（{0} エイリアス / {1} コンポーネント）",
+            "mapRefreshFail": "UI マッピングの更新に失敗：",
             "splitMode": "言語別に適用",
             "subSynth": "疑似太字を無効化",
+            "subItalic": "",
             "previewSamples": "フォントプレビュー",
             "levelOff": "オフ",
             "notchA": "コンパクト",
@@ -552,11 +591,23 @@
             "fontCacheCleared": "글꼴 캐시를 지웠습니다",
             "fontCacheClearFailed": "글꼴 캐시를 지우지 못했습니다",
             "copyLog": "로그 복사",
+            "exportConfig": "Export config",
+            "importConfig": "Import config",
+            "exportConfigTip": "Export favorites / history / fonts and other user settings to a JSON file (saved to Downloads)",
+            "importConfigTip": "Choose a JSON config file to import (current config is backed up first)",
+            "configExported": "Config exported to ",
+            "configImported": "Config imported",
+            "configExportFail": "Failed to export config: ",
+            "configImportFail": "Failed to import config: ",
             "history.empty": "기록이 아직 없습니다",
-            "clearHistory": "폰트 기록 지우기",
-            "historyCleared": "기록을 지웠습니다",
+            "slotActiveNotice": "슬롯 주입이 활성화됨",
+            "refreshMap": "UI 매핑 업데이트",
+            "mapRefreshing": "업데이트 중…",
+            "mapRefreshed": "UI 매핑 업데이트됨({0}개 별칭 / {1}개 컴포넌트)",
+            "mapRefreshFail": "UI 매핑 업데이트 실패: ",
             "splitMode": "언어별 적용",
             "subSynth": "가짜 굵게 사용 안 함",
+            "subItalic": "",
             "previewSamples": "글꼴 미리보기",
             "levelOff": "끄기",
             "notchA": "컴팩트",
@@ -591,11 +642,11 @@
     var SAMPLE_LANG_TAGS = { zh: "zh-CN", ja: "ja", ko: "ko", en: "en" };
     var UI_LANG_TAG = SAMPLE_LANG_TAGS[LANG] || "en";
 
-    // {0} / {1} 按位置替换，方便各语言调整语序；缺词回退英文，再缺就显示 key 本身
+    // {0} / {1} 按位置替换，方便各语言调整语序；缺词/留空回退英文，再缺就显示 key 本身
     function t(key) {
         var dict = DICTS[LANG] || DICTS.en;
         var text = dict[key];
-        if (text === undefined) text = DICTS.en[key];
+        if (text === undefined || text === "") text = DICTS.en[key];
         if (text === undefined) return key;
         var args = arguments;
         return String(text).replace(/\{(\d)\}/g, function (m, i) {
@@ -1628,6 +1679,13 @@
         // 不可感知;面板卸载→重挂载间隙(~0.5-1s)注入中不可见,属固有(无实例可渲染)。
         useEffect(function () {
             var liveTimer = setInterval(function () {
+                // 导入回包消息（模块旗）：文件选择器打开期间旧实例已卸载，
+                // 由重挂载后的存活实例在这里取走显示（同 liveAction 镜像思路）
+                if (liveConfigMsg) {
+                    var cm = liveConfigMsg;
+                    liveConfigMsg = null;
+                    if (Date.now() - cm.at < 20000) setConfigMsg(cm.text);
+                }
                 if (liveAction && liveAction.phase === "running") {
                     if (Date.now() - liveAction.at > 120000) {
                         liveAction = null; // 孤儿旗清除
@@ -1781,6 +1839,7 @@
         // 子开关默认值由后端口径统一（synth_weight_none 缺省=开）
         var splitOn = !!(state && state.cjk_split);
         var synthNone = !!(state && state.synth_weight_none);
+        var italic = !!(state && state.italic);
         // 字体预览样张档位：0 关闭 / 1 方案 A / 2 方案 B（兼容旧布尔 preview 键，缺省视为 2）
         var previewLevel = 2;
         var expandLevel = 1;  // 已取消开关，恒展开（与原勾选时行为一致）
@@ -1850,6 +1909,23 @@
                 setBusy(false);
                 actionPendingRef.current = false;
                 setInjecting(false); // 「注入中…」由本次动作的 RPC 回包结束（null 也清，失败由 call 报错）
+                liveAction = { slot: null, family: null, phase: "done", at: Date.now() };
+                startSettle();
+            });
+        }
+
+        function toggleItalic() {
+            if (busy) return;
+            setLastError("");
+            setBusy(true);
+            setInjecting(true);
+            actionPendingRef.current = true;
+            liveAction = { slot: null, family: null, phase: "running", at: Date.now() };
+            stopSettle();
+            call("set_italic", { enabled: !italic }).then(function (value) {
+                setBusy(false);
+                actionPendingRef.current = false;
+                setInjecting(false);
                 liveAction = { slot: null, family: null, phase: "done", at: Date.now() };
                 startSettle();
             });
@@ -1925,6 +2001,35 @@
         var copyMsg = copyHook[0];
         var setCopyMsg = copyHook[1];
 
+        // 更新 UI 映射：手动强制刷新 DeckThemes class 翻译表并重生成槽 CSS
+        var mapMsgHook = useState("");
+        var mapMsg = mapMsgHook[0];
+        var setMapMsg = mapMsgHook[1];
+
+        function refreshMap() {
+            if (busy) return;
+            setBusy(true);
+            setMapMsg(t("mapRefreshing"));
+            serverApi.callPluginMethod("refresh_translations", {}).then(function (res) {
+                setBusy(false);
+                var value = unwrap(res);
+                if (!res || res.success === false || !value || value.ok === false) {
+                    setMapMsg(t("mapRefreshFail") + ((value && value.error) || ""));
+                    return;
+                }
+                var tr = value.translations || {};
+                setMapMsg(t("mapRefreshed", tr.aliases || 0, tr.components || 0));
+            }).catch(function (e) {
+                setBusy(false);
+                setMapMsg(t("mapRefreshFail") + (e || ""));
+            });
+        }
+
+        // 配置导出 / 导入（文件形式）：按钮反馈消息
+        var configMsgHook = useState("");
+        var configMsg = configMsgHook[0];
+        var setConfigMsg = configMsgHook[1];
+
         // clipboard API 不可用或被拒时，退回隐藏 textarea + execCommand
         function copyViaTextarea(text) {
             var area = document.createElement("textarea");
@@ -1966,16 +2071,59 @@
             });
         }
 
-        // 清除历史字体记录：后端清空 state["history"] 并随 payload 返回新 state，
-        // call() 内部已经 applyPayload 刷新面板，这里只补一条反馈提示
-        function clearHistory() {
+        // 配置导出/导入反馈：同时写模块旗，面板被文件选择器卸载重挂后由新实例带回显示
+        function pushConfigMsg(text) {
+            liveConfigMsg = { text: text, at: Date.now() };
+            setConfigMsg(text);
+        }
+
+        // 配置导出（文件形式）：后端写 JSON 到下载目录，面板显示文件路径（免剪贴板/粘贴）。
+        function exportConfig() {
             if (busy) return;
-            setBusy(true);
-            call("clear_history").then(function (value) {
-                setBusy(false);
-                if (value && value.ok !== false) setCopyMsg(t("historyCleared"));
-                startSettle();
-            }).catch(function () { setBusy(false); });
+            liveConfigMsg = null;
+            setConfigMsg(t("reading"));
+            call("export_config_file", {}).then(function (value) {
+                if (!value || value.ok === false || !value.path) {
+                    setConfigMsg(t("configExportFail") + ((value && value.error) || t("noData")));
+                    return;
+                }
+                setConfigMsg(t("configExported") + value.path);
+            }).catch(function (e) {
+                setConfigMsg(t("configExportFail") + (e || t("noData")));
+            });
+        }
+
+        // 配置导入（文件形式）：先取导出目录作起始目录，Decky 文件选择器选 .json → 后端读文件校验/备份/导入。
+        function importConfig() {
+            if (busy) return;
+            if (!serverApi || typeof serverApi.openFilePicker !== "function") {
+                setConfigMsg(t("configImportFail") + t("noData"));
+                return;
+            }
+            liveConfigMsg = null;
+            setConfigMsg(t("reading"));
+            call("config_export_dir", {}).then(function (dirVal) {
+                var startDir = (dirVal && dirVal.dir) || "";
+                return Promise.resolve(serverApi.openFilePicker(startDir, true)).then(function (res) {
+                    if (!res || !res.path) { setConfigMsg(""); return null; }  // 取消选择
+                    if (busy) return null;
+                    setBusy(true);
+                    return call("import_config_file", { path: res.path }).then(function (value) {
+                        setBusy(false);
+                        if (value && value.ok !== false) {
+                            pushConfigMsg(t("configImported") + (value.backup ? " (" + value.backup + ")" : ""));
+                            startSettle();  // 拉一次权威 state，确保面板与后端一致
+                        } else {
+                            pushConfigMsg(t("configImportFail") + ((value && value.error) || t("callFailed", "import_config_file")));
+                        }
+                    }).catch(function (e) {
+                        setBusy(false);
+                        pushConfigMsg(t("configImportFail") + (e || ""));
+                    });
+                });
+            }).catch(function (e) {
+                setConfigMsg(t("configImportFail") + (e || ""));
+            });
         }
 
         function toggleFavorite(family) {
@@ -2863,6 +3011,16 @@
                     onChange: toggleSynth,
                 })
             ),
+            // 全局斜体：只影响全局字体路径，槽规则用各槽自己的开关
+            h(deckyFrontendLib.PanelSectionRow, { key: "fp-split:italicrow" },
+                h(deckyFrontendLib.ToggleField, {
+                    label: t("subItalic"),
+                    checked: italic,
+                    disabled: busy,
+                    useToggleRail: true,
+                    onChange: toggleItalic,
+                })
+            ),
             // 分槽注入主开关：开启后西文 / 中日韩两槽位各自选字体，确认键按语言归属落槽
             h(deckyFrontendLib.PanelSectionRow, { key: "fp-split:row" },
                 h(deckyFrontendLib.ToggleField, {
@@ -2873,10 +3031,20 @@
                     onChange: toggleSplit,
                 })
             ),
-            h(deckyFrontendLib.PanelSectionRow, { key: "fp-history:clear" },
+            h(deckyFrontendLib.PanelSectionRow, { key: "fp-map:refresh" },
                 h("div", { style: { marginTop: "10px" } },
-                    h(deckyFrontendLib.ButtonItem, { layout: "below", onClick: clearHistory }, t("clearHistory")))
+                    h(deckyFrontendLib.ButtonItem, {
+                        layout: "below",
+                        disabled: busy,
+                        onClick: refreshMap,
+                    }, t("refreshMap")))
             ),
+            mapMsg
+                ? h(deckyFrontendLib.PanelSectionRow, { key: "fp-map:msg" },
+                    h("div", {
+                        style: { opacity: 0.55, fontSize: "11px", lineHeight: "1.5", whiteSpace: "normal", overflowWrap: "anywhere", wordBreak: "break-word" },
+                    }, mapMsg))
+                : null,
             h(deckyFrontendLib.PanelSectionRow, { key: "fp-cef:copy" },
                 // 与上方说明行拉开 10px，固定值，不随反馈文字出现/消失变化
                 h("div", { style: { marginTop: "10px" } },
@@ -2893,6 +3061,37 @@
                             ? { color: "#ff9b90", fontSize: "11px", lineHeight: "1.5" }
                             : { opacity: 0.55, fontSize: "11px", lineHeight: "1.5" },
                     }, copyMsg)
+                )
+                : null,
+            // 配置导出 / 导入（文件形式）：备份恢复入口，紧跟「复制日志」
+            h(deckyFrontendLib.PanelSectionRow, { key: "fp-config:export" },
+                h("div", { style: { marginTop: "10px", width: "100%" } },
+                    h("div", { style: { opacity: 0.6, fontSize: "10px", lineHeight: "1.5" } }, t("exportConfigTip")),
+                    h(deckyFrontendLib.ButtonItem, {
+                        layout: "below",
+                        disabled: busy,
+                        onClick: exportConfig,
+                    }, t("exportConfig"))
+                )
+            ),
+            h(deckyFrontendLib.PanelSectionRow, { key: "fp-config:import" },
+                h("div", { style: { marginTop: "6px", width: "100%" } },
+                    h("div", { style: { opacity: 0.6, fontSize: "10px", lineHeight: "1.5" } }, t("importConfigTip")),
+                    h(deckyFrontendLib.ButtonItem, {
+                        layout: "below",
+                        disabled: busy,
+                        onClick: importConfig,
+                    }, t("importConfig"))
+                )
+            ),
+            configMsg
+                ? h(deckyFrontendLib.PanelSectionRow, { key: "fp-config:msg" },
+                    h("div", {
+                        style: configMsg.indexOf(t("configImportFail")) === 0 ||
+                               configMsg.indexOf(t("configExportFail")) === 0
+                            ? { color: "#ff9b90", fontSize: "11px", lineHeight: "1.5" }
+                            : { opacity: 0.55, fontSize: "11px", lineHeight: "1.5" },
+                    }, configMsg)
                 )
                 : null
         );
@@ -3061,10 +3260,24 @@
             );
         }
 
+        // 分区注入生效中：顶部提示（槽 CSS 已生成且底座字体未压制槽）
+        var slotNotice = state && state.region_mode && !state.base_active
+            ? h(deckyFrontendLib.PanelSection, { key: "fp-slot-active" },
+                h(deckyFrontendLib.PanelSectionRow, null,
+                    h("div", {
+                        style: { display: "flex", alignItems: "center", gap: "6px", color: "#66c0f4", fontSize: "12px", lineHeight: "1.5", fontWeight: "600" },
+                    },
+                        h("span", { style: { width: "7px", height: "7px", borderRadius: "50%", background: "#66c0f4", flex: "0 0 auto" } }),
+                        t("slotActiveNotice")
+                    )
+                )
+            )
+            : null;
+
         return h("div", { ref: function (el) { rootRef.current = el; } },
             h("style", { key: "fp-focus-css" }, focusCss),
             h("style", { key: "fp-preview-font-css", ref: previewStyleRef }),
-            currentSection, pickerSection, categorySections, actionSection, advancedSection, desktopSection,
+            slotNotice, currentSection, pickerSection, categorySections, actionSection, advancedSection, desktopSection,
             confirmMenu());
     }
 

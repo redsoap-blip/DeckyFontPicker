@@ -55,7 +55,7 @@ DECKY_HOST = "127.0.0.1"
 DECKY_PORT = int(os.environ.get("SERVER_PORT", "1337"))
 
 
-FC_FORMAT = "%{family}\t%{style}\t%{weight}\t%{file}\t%{index}\t%{fontformat}\t%{lang}\t%{spacing}\t%{charset}\n"
+FC_FORMAT = "%{family}\t%{style}\t%{weight}\t%{file}\t%{index}\t%{fontformat}\t%{lang}\t%{spacing}\t%{charset}\t%{slant}\n"
 
 
 # 浏览器能直接用的格式（PCF/BDF/Type1 位图字体剔除）
@@ -334,6 +334,9 @@ SLOT_I18N = {
         "slot.descendants": "包含后代元素",
         "slot.pageScope": "页面作用域",
         "slot.scriptSplit": "脚本分槽覆盖",
+        "slot.italic": "斜体",
+        "italic": "斜体",
+        "subItalic": "斜体",
         "slot.builtin": "内置",
         "slot.origin.preset": "预设",
         "slot.origin.user": "自定义",
@@ -351,8 +354,6 @@ SLOT_I18N = {
         "slot.resetAll": "重置全部",
         # 卡片内嵌预览条示例文字（§6.1 / §7.2 slot.sample.<槽id>）
         "slot.sample.builtin_body": "Last played today",
-        "slot.sample.builtin_heading": "Library 游戏库",
-        "slot.sample.builtin_control": "PLAY 开始游戏",
         "slot.sample.preset_game_title": "游戏名",
         "slot.sample.preset_game_time": "游戏时间 12:34",
         "slot.sample.preset_button_text": "PLAY 开始游戏",
@@ -367,6 +368,17 @@ SLOT_I18N = {
         "err.builtinImmutable": "内置槽操作失败",
         "err.emptySelector": "selector 列表为空",
         "err.badPageScope": "页面作用域无效",
+        # 配置导出 / 导入（与 editor.py 前端 SLOT_I18N 同源）
+        "config.export": "导出配置",
+        "config.import": "导入配置",
+        "config.exportTip": "导出收藏 / 历史 / 字体等用户配置到 JSON 文件",
+        "config.importTip": "从 JSON 备份恢复用户配置（导入前自动备份当前配置）",
+        "config.exported": "配置已导出",
+        "config.imported": "配置已导入",
+        "config.importedBackup": "配置已导入，原配置已备份到 ",
+        "config.exportFailed": "导出配置失败",
+        "config.badJson": "配置文件解析失败：不是合法 JSON",
+        "config.readFailed": "读取配置文件失败",
     },
     "en": {
         "slot.title": "Custom slots",
@@ -388,6 +400,9 @@ SLOT_I18N = {
         "slot.descendants": "Include descendants",
         "slot.pageScope": "Page scope",
         "slot.scriptSplit": "Script split override",
+        "slot.italic": "Italic",
+        "italic": "Italic",
+        "subItalic": "Italic",
         "slot.builtin": "Built-in",
         "slot.origin.preset": "Preset",
         "slot.origin.user": "Custom",
@@ -404,8 +419,6 @@ SLOT_I18N = {
         "slot.deleteConfirm": "Delete this slot? Built-in slots can be rebuilt.",
         "slot.resetAll": "Reset all",
         "slot.sample.builtin_body": "Last played today",
-        "slot.sample.builtin_heading": "Library",
-        "slot.sample.builtin_control": "PLAY",
         "slot.sample.preset_game_title": "Game title",
         "slot.sample.preset_game_time": "Play time 12:34",
         "slot.sample.preset_button_text": "PLAY",
@@ -419,6 +432,17 @@ SLOT_I18N = {
         "err.builtinImmutable": "Built-in slot operation failed",
         "err.emptySelector": "Selector list is empty",
         "err.badPageScope": "Invalid page scope",
+        # Config export / import (same keys as editor.py front-end SLOT_I18N)
+        "config.export": "Export config",
+        "config.import": "Import config",
+        "config.exportTip": "Export favorites / history / fonts and other user settings to a JSON file",
+        "config.importTip": "Restore user settings from a JSON backup (current config is backed up first)",
+        "config.exported": "Config exported",
+        "config.imported": "Config imported",
+        "config.importedBackup": "Config imported, previous config backed up to ",
+        "config.exportFailed": "Failed to export config",
+        "config.badJson": "Invalid config file: not valid JSON",
+        "config.readFailed": "Failed to read config file",
     },
 }
 

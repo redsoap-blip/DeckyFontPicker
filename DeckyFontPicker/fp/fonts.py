@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
 from typing import TypedDict
 
@@ -204,9 +205,18 @@ def _faces():
         ja = _has_ja(parts[6].strip())
         ko = _has_ko(parts[6].strip())
         charset = parts[8] if len(parts) > 8 else ""
+        # fontconfig 的 slant：0=直立 / 100=italic / 110=oblique；缺失（旧输出 9 列）为 None。
+        slant_raw = parts[9].strip() if len(parts) > 9 else ""
+        try:
+            slant = int(float(slant_raw)) if slant_raw else None
+        except ValueError:
+            slant = None
+        style = parts[1].strip()
+        style_lower = style.lower()
+        italic = (slant in (100, 110)) or ("italic" in style_lower) or ("oblique" in style_lower)
         # 已在「中文」类的字体不再进「含中文」，两类不重叠
         zh_extra = (not zh) and _cjk_coverage(_parse_charset(charset)) >= ZH_EXTRA_MIN_CHARS
-        key = (families[0], parts[1].strip(), path, index)
+        key = (families[0], style, path, index)
         if key in seen:
             continue
         seen.add(key)
@@ -214,7 +224,9 @@ def _faces():
             {
                 "family": families[0],
                 "aliases": families,
-                "style": parts[1].strip(),
+                "style": style,
+                "slant": slant,
+                "italic": italic,
                 "weight": _css_weight(parts[2]),
                 "file": path,
                 "ctime": ctime,
@@ -305,6 +317,39 @@ def _family_map(force=False) -> "dict[str, FamilyEntry]":
         return _FAMILY_CACHE["data"]
 
 
+# ── 编辑器样张的 UI 回退字体解析（未注入时显示「实际生效」的系统字体名）──
+# 与 editor.py CSS 的 --font-ui 栈保持一致；fontconfig 个性化配置（fonts.conf）
+# 可能把其中家族/通用族重定向到别的字体，所以用 fc-match 而不是假定第一个名字。
+_UI_FONT_STACK = ("Avenir Next,Segoe UI,Noto Sans CJK SC,PingFang SC,"
+                  "Microsoft YaHei,sans-serif")
+EFFECTIVE_FONT_TTL = 60.0
+_EFFECTIVE_FONT_CACHE = {"name": "", "at": 0.0, "lock": threading.Lock()}
+
+
+def effective_ui_font() -> str:
+    """解析编辑器样张未注入时实际生效的 UI 字体族名（fc-match，60s 缓存）。"""
+    cache = _EFFECTIVE_FONT_CACHE
+    now = time.time()
+    if cache["name"] and now - cache["at"] < EFFECTIVE_FONT_TTL:
+        return cache["name"]
+    with cache["lock"]:
+        now = time.time()
+        if cache["name"] and now - cache["at"] < EFFECTIVE_FONT_TTL:
+            return cache["name"]
+        name = ""
+        try:
+            proc = _run(["fc-match", "-f", "%{family}", _UI_FONT_STACK], timeout=5)
+            if proc.returncode == 0:
+                name = (proc.stdout or "").split(",")[0].strip()
+        except Exception as exc:
+            log(f"fc-match 解析 UI 回退字体失败: {exc}")
+        if not name:
+            name = "sans-serif"
+        cache["name"] = name
+        cache["at"] = now
+        return name
+
+
 def _lang_display_order(tags) -> list:
     """lang 展示顺序：中文 → 英文 → 常见西文/日韩 → 其它（同组内保持 fontconfig 原顺序）。
 
@@ -342,6 +387,8 @@ class FaceDict(TypedDict, total=False):
     family: str  # face 自己的派生族名（如 "Fira Sans Light"），映射键
     aliases: list[str]  # 全部族名（含主名），仅用于搜索/显示，不参与选面
     style: str  # fontconfig 的样式名（Regular / Bold / Italic …）
+    slant: int | None  # fontconfig slant（0=直立 / 100=italic / 110=oblique，缺失 None）
+    italic: bool  # 是否斜体面（slant 或 style 任一判定为斜体，OR 规则防漏判）
     weight: int  # _css_weight 折算的 CSS 字重（400/500/700 …）
     file: str  # 字体文件绝对路径
     ctime: int  # 文件 ctime（inode 变更时间，即实际落盘时间，秒），「最新安装」排序用，取不到为 0
@@ -396,6 +443,7 @@ class StatePayload(TypedDict, total=False):
     cjk: dict | None  # CJK 槽 face 详情，无则 None
     cjk_split: bool  # 分槽注入开关
     synth_weight_none: bool  # 去掉合成粗斜体开关（缺省开）
+    italic: bool  # 全局斜体开关（缺省关）
     preview: bool  # 预览开关（档位非 0）
     preview_level: int  # 预览档位
     expand_level: int  # 预览展开档位
@@ -458,7 +506,7 @@ def list_families(families=None) -> list[dict]:
 def _face_score(face):
     """倾斜/压缩/非常规字形排在后面。"""
     style = (face.get("style") or "").lower()
-    italic = 2 if ("italic" in style or "oblique" in style) else 0
+    italic = 2 if (face.get("italic") or "italic" in style or "oblique" in style) else 0
     width = 1 if any(w in style for w in ("condensed", "compressed", "narrow", "expanded", "wide")) else 0
     plain = 0 if ("regular" in style or "normal" in style or "book" in style) else 1
     return (italic, width, plain)
@@ -499,6 +547,77 @@ def _pick_faces(entry, prefer_zh=True) -> "tuple[FaceDict | None, FaceDict | Non
     if bold is not None and regular is not None and bold["file"] == regular["file"] and bold["index"] == regular["index"]:
         bold = None  # 同一个 face 不需要重复注册
     return regular, medium, bold
+
+
+def _pick_italic_faces(entry, prefer_zh=True) -> "dict[int, FaceDict]":
+    """挑 400/500/700 的斜体面，返回 {CSS 字重: face}；没有斜体面返回 {}。
+
+    仿 _pick_faces，但候选池只保留 _face_score 判定为 italic 的 face
+    （style 含 italic/oblique 或 face["italic"] 为真）。只给斜体路径用，
+    绝不往 _pick_faces 的直立选面里塞斜体面。medium 仍严格要求 CSS 500，
+    bold 仍从 >=600 里挑；与 regular 同一个 face 时置空避免重复注册。
+    """
+    faces = entry.get("faces", []) if isinstance(entry, dict) else []
+    italic_faces = [f for f in faces if _face_score(f)[0] > 0]
+    if prefer_zh:
+        zh_faces = [f for f in italic_faces if f.get("zh")]
+        pool = zh_faces or italic_faces
+    else:
+        pool = italic_faces
+    if not pool:
+        return {}
+
+    def weight_of(face):
+        try:
+            return int(face.get("weight", 400))
+        except (TypeError, ValueError):
+            return 400
+
+    def closest(target, minimum=None, exact=None):
+        candidates = [f for f in pool if minimum is None or weight_of(f) >= minimum]
+        if exact is not None:
+            candidates = [f for f in candidates if weight_of(f) == exact]
+        if not candidates:
+            return None
+        return min(
+            candidates,
+            key=lambda f: (abs(weight_of(f) - target),) + _face_score(f) + (bool(f.get("collection")),),
+        )
+
+    regular = closest(400)
+    medium = closest(500, exact=500)
+    bold = closest(700, minimum=600)
+
+    def same(a, b):
+        return (a is not None and b is not None
+                and a.get("file") == b.get("file") and a.get("index", 0) == b.get("index", 0))
+
+    out = {}
+    if regular is not None:
+        out[400] = regular
+    if medium is not None and not same(medium, regular):
+        out[500] = medium
+    if bold is not None and not same(bold, regular):
+        out[700] = bold
+    return out
+
+
+def guard_italic_faces(normal_weights, italic_by_weight, synth_none) -> "dict[int, FaceDict]":
+    """斜体面守卫（纯函数）：按「不使用合成加粗」开关决定注册哪些 italic 面。
+
+    synth_none=True（禁用假加粗，默认）——整槽回退：该槽实际注册的 normal
+    字重里除 500 外都必须有 italic 面（500 允许退 400），否则一个 italic 面
+    都不注册，全部走浏览器合成斜体（保留 normal 面字重不丢粗）。
+    synth_none=False——按字重回退：注册所有存在的 italic 面，缺面字重由
+    CSS 选面吸到最接近的 italic 面，并允许浏览器合成加粗。
+    """
+    if not italic_by_weight:
+        return {}
+    if synth_none:
+        required = {w for w in normal_weights if w != 500}
+        if not required.issubset(italic_by_weight):
+            return {}
+    return dict(italic_by_weight)
 
 
 def _pick_auto_cjk(families, family):

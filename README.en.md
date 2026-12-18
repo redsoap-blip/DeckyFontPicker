@@ -8,16 +8,16 @@
 
 A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that applies any font already installed on your Steam Deck to the Steam Big Screen UI — Home, MainMenu, the Quick Access Menu, and notification toasts such as friend-online popups. It never writes to `~/homebrew/themes` and does not need CSS Loader: styles go in through Decky's own `inject_css_into_tab` and are removed again when you restore the default.
 
-**Current version: 2.0.** Two packages are available: `DeckyFontPicker-2.0.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-2.0-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
+**Current version: 2.3.1.** Two packages are available: `DeckyFontPicker-2.3.1.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-2.3.1-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
 
-### What's new in 2.0
+### What's new in 2.3.1
 
-- **Desktop editor rewrite**: a new **Region fonts** view — each slot card independently controls one injection region, with drag-and-drop reordering, × to delete directly (no confirmation dialog), and a real-text specimen embedded in every card.
-- **Observed region library**: the library on the right lists injection regions probed from the live Steam UI (with concrete observed text such as game titles and play time); one click on ＋ turns a region into a slot. Base slots (e.g. whole-page font) deleted by mistake can be restored from the library in one click.
-- **Real-text specimens**: specimens in both views use text actually observed on the live UI (e.g. "Slay the Spire", "Playtime: 1,862.9 hrs") instead of invented copy.
-- **Page / view state memory**: refreshing (F5) inside the editor returns to the previous view and page with no flash of the home page.
-- Region names detected from the system are read-only, so they always match the observed source.
-- Panel-side features are unchanged from 1.7.3.
+- **Free-form custom slots**: region slots support custom selectors, descendant filtering and priority, with CSS synthesized per section before injection; page scopes expand to six — Home / Main Menu / Quick Access / Notification toasts / Shell / Unconfirmed, with Shell and Unconfirmed rules merged into each page.
+- **Italic support**: a global *Italic* switch (acts as the master switch when no base font is set) plus a per-slot italic toggle; slot italics do not depend on the slot font and also apply to native Steam text. Italic clipping compensation is added so slanted glyphs are no longer cut off by containers.
+- **Automatic UI map updates**: a bundled DeckThemes component translation table detects the stable / beta channel automatically with separate caches; it is fetched once in the background per launch and reapplied automatically on change, with a manual "Update UI map" button in the editor's top-right corner.
+- **Expanded slot presets**: built-in presets corrected / extended for the current Steam build — 12 core + 56 extended, with new store-page candidates grouped under "Unconfirmed".
+- **Editor enhancements**: "Copy log / Export config / Import config" added to the top-right corner; header title and status hints relocated; the slot-card clear button is now a red ×; view and page are preserved across refreshes.
+- Panel-side features are unchanged from 2.0.
 
 ## Install
 
@@ -25,8 +25,8 @@ A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that 
 
    | Package | Best for | Dependency |
    | --- | --- | --- |
-   | `DeckyFontPicker-2.0.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
-   | `DeckyFontPicker-2.0-lite.zip` | Small archive (~192 KB), self-managed deps | system Python with `fontTools` importable |
+   | `DeckyFontPicker-2.3.1.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
+   | `DeckyFontPicker-2.3.1-lite.zip` | Small archive (~225 KB), self-managed deps | system Python with `fontTools` importable |
 
    Lite users install the dependency first (pick one):
 

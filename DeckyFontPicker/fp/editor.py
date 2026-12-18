@@ -42,6 +42,7 @@ _CONFIG_POST_ROUTES = {
     "/config/api/set_font": "set_font",
     "/config/api/set_cjk_font": "set_cjk_font",
     "/config/api/set_split_options": "set_split_options",
+    "/config/api/set_italic": "set_italic",
     "/config/api/set_face_cache_mb": "set_face_cache_mb",
     "/config/api/clear_font_cache": "clear_font_cache",
     "/config/api/toggle_favorite": "toggle_favorite",
@@ -68,6 +69,13 @@ _CONFIG_POST_ROUTES = {
     "/config/api/list_presets": "list_presets",
     "/config/api/migrate_regions_to_slots": "migrate_regions_to_slots",
     "/config/api/rollback_to_regions": "rollback_to_regions",
+    # 配置导出 / 导入（备份恢复）
+    "/config/api/export_config": "export_config",
+    "/config/api/import_config": "import_config",
+    # 手动刷新 DeckThemes class 翻译表（更新 UI 映射）
+    "/config/api/refresh_translations": "refresh_translations",
+    # 只读日志尾部（编辑器「复制日志」）
+    "/config/api/get_recent_log": "get_recent_log",
 }
 
 
@@ -78,6 +86,7 @@ _CONFIG_REQUIRED = {
     "set_font": ("family",),
     "set_cjk_font": ("family",),
     "set_split_options": (),
+    "set_italic": ("enabled",),
     "set_face_cache_mb": (),
     "clear_font_cache": (),
     "toggle_favorite": ("family",),
@@ -105,6 +114,11 @@ _CONFIG_REQUIRED = {
     "list_presets": (),
     "migrate_regions_to_slots": (),
     "rollback_to_regions": (),
+    # 配置导出 / 导入：export 无参；import 必填 config（整个导出对象：app/version/config）
+    "export_config": (),
+    "import_config": ("config",),
+    "refresh_translations": (),
+    "get_recent_log": (),
 }
 
 
@@ -260,6 +274,8 @@ def _build_rpc_coro(plugin, rpc_name, doc):
         return plugin.set_split_options(
             cjk_split=doc.get("cjk_split"), synth_weight_none=doc.get("synth_weight_none"),
             preview=doc.get("preview"), preview_cache_mb=doc.get("preview_cache_mb"))
+    if rpc_name == "set_italic":
+        return plugin.set_italic(doc.get("enabled"))
     if rpc_name == "set_face_cache_mb":
         return plugin.set_face_cache_mb(doc.get("value"))
     if rpc_name == "clear_font_cache":
@@ -297,13 +313,18 @@ def _build_rpc_coro(plugin, rpc_name, doc):
                       "sample": doc.get("sample")}
         if doc.get("preset_id") is not None:
             add_kwargs["preset_id"] = doc.get("preset_id")
+        if "italic" in doc:
+            add_kwargs["italic"] = doc.get("italic")
         return plugin.add_slot(doc.get("name"), **add_kwargs)
     if rpc_name == "update_slot":
-        return plugin.update_slot(
-            doc.get("id"), name=doc.get("name"), selectors=doc.get("selectors"),
-            page_scope=doc.get("page_scope"), priority=doc.get("priority"),
-            descendants=doc.get("descendants"), script_split=doc.get("script_split"),
-            enabled=doc.get("enabled"))
+        # 只透传请求里实际出现的字段：未提供的字段保持 plugin.update_slot 的
+        # _UNSET 缺省（不能把 None 传进去清空 selectors/page_scope 等）。
+        update_kwargs = {}
+        for key in ("name", "selectors", "page_scope", "priority", "descendants",
+                    "script_split", "enabled", "italic"):
+            if key in doc:
+                update_kwargs[key] = doc.get(key)
+        return plugin.update_slot(doc.get("id"), **update_kwargs)
     if rpc_name == "remove_slot":
         return plugin.remove_slot(doc.get("id"))
     if rpc_name == "rebuild_builtin":
@@ -318,7 +339,16 @@ def _build_rpc_coro(plugin, rpc_name, doc):
         return plugin.migrate_regions_to_slots()
     if rpc_name == "rollback_to_regions":
         return plugin.rollback_to_regions()
-    return plugin.get_preview_font(doc.get("family"))  # preview_font
+    # 配置导出 / 导入：config 是导出对象（app/version/config），值校验全在 RPC 层
+    if rpc_name == "export_config":
+        return plugin.export_config()
+    if rpc_name == "import_config":
+        return plugin.import_config(config=doc.get("config"))
+    if rpc_name == "refresh_translations":
+        return plugin.refresh_translations()
+    if rpc_name == "get_recent_log":
+        return plugin.get_recent_log()
+    return plugin.get_preview_font(doc.get("family"), italic=bool(doc.get("italic")))  # preview_font
 
 
 def _payload_bridge_coro(plugin):
@@ -661,13 +691,14 @@ _EDITOR_HTML = r"""<!doctype html>
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.35rem 0.9rem;
+    gap: 0.3rem 0.85rem;
     min-inline-size: 0;
     max-inline-size: 100%;
+    padding: 0.75rem 0.875rem 0.875rem;
   }
   .tune-toggles {
     display: grid;
-    gap: 0.15rem;
+    gap: 0.1rem;
     flex: 0 0 auto;
     align-content: center;
   }
@@ -694,7 +725,7 @@ _EDITOR_HTML = r"""<!doctype html>
   }
   .tune-field {
     display: grid;
-    gap: 0.18rem;
+    gap: 0.15rem;
     flex: 1 1 11rem;
     min-inline-size: 9rem;
     max-inline-size: 18rem;
@@ -730,7 +761,7 @@ _EDITOR_HTML = r"""<!doctype html>
     flex: 1 1 auto;
     inline-size: auto;
     min-inline-size: 4.5rem;
-    block-size: 1.75rem;
+    block-size: 1.6rem;
     margin: 0;
     accent-color: var(--accent);
   }
@@ -747,8 +778,6 @@ _EDITOR_HTML = r"""<!doctype html>
     white-space: nowrap;
   }
   .tune-field .tune-msg { margin: 0; font-size: 0.7rem; line-height: 1.35; }
-  .tune-panel #status,
-  .tune-panel #errbox { flex-basis: 100%; }
   .strip {
     display: flex;
     flex-wrap: wrap;
@@ -815,6 +844,16 @@ _EDITOR_HTML = r"""<!doctype html>
     justify-content: flex-end;
     gap: 0.625rem;
   }
+  .masthead__config {
+    gap: 0.375rem;
+    flex-wrap: nowrap;
+    margin-inline-end: 0.25rem;
+  }
+  .masthead__config button {
+    min-inline-size: 0;
+    padding-inline: 0.625rem;
+    white-space: nowrap;
+  }
   .theme {
     display: inline-flex;
     align-items: center;
@@ -848,9 +887,16 @@ _EDITOR_HTML = r"""<!doctype html>
   .theme__btn[data-theme-choice="dark"] .theme__icon--dark,
   .theme__btn[data-theme-choice="auto"] .theme__icon--auto { display: block; }
 
-  /* 顶栏环境信息：常显一行小字（不折叠、不浮层） */
-  .env {
+  /* 顶栏环境信息 + 操作反馈：同一行左右分列（反馈贴在右上角动作按钮下方区域） */
+  .masthead__meta {
     grid-area: env;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-inline-size: 0;
+  }
+  .env {
     margin: 0;
     font-family: var(--font-mono);
     font-size: 0.6875rem;
@@ -858,6 +904,14 @@ _EDITOR_HTML = r"""<!doctype html>
     letter-spacing: 0.02em;
     color: var(--muted);
     overflow-wrap: anywhere;
+  }
+  .masthead__msg {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.1rem;
+    min-inline-size: 0;
+    text-align: end;
   }
 
   /* ────────── 主布局：始终三栏，各栏独立滚动，整页锁在一屏 ────────── */
@@ -977,23 +1031,24 @@ _EDITOR_HTML = r"""<!doctype html>
     padding-inline-end: 0.25rem;
   }
   .layout--slots {
-    grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr) minmax(12rem, 18rem);
+    grid-template-columns: minmax(12rem, 15rem) minmax(0, 1fr) minmax(17rem, 23rem);
     grid-template-areas: "left library zonelib";
   }
 
-  .region-pages { display: grid; gap: 0.25rem; }
+  .region-pages { display: grid; gap: 0.1875rem; }
   .region-page {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: 0.5rem;
-    min-block-size: 2.5rem;
-    padding: 0.35rem 0.625rem;
+    min-block-size: 2.3rem;
+    padding: 0.3rem 0.625rem;
     border: 1px solid transparent;
     border-inline-start: 0.1875rem solid transparent;
     border-radius: 0.375rem;
     cursor: pointer;
   }
+  .column--left > .panel--pages { padding: 0.75rem 0.875rem; }
   .region-page:hover { background: var(--paper-2); }
   .region-page[data-selected="1"] {
     background: var(--accent-soft);
@@ -1001,13 +1056,14 @@ _EDITOR_HTML = r"""<!doctype html>
     border-inline-start-color: var(--accent);
   }
   .region-page input[type="radio"] {
-    inline-size: 1.5rem;
-    block-size: 1.5rem;
+    inline-size: 1.4rem;
+    block-size: 1.4rem;
     margin: 0;
     accent-color: var(--accent);
   }
   .region-page__name { font-size: 0.8125rem; font-weight: 650; color: var(--ink); }
   .region-page__id { font-family: var(--font-mono); font-size: 0.6875rem; color: var(--muted); }
+  .layout--slots .column--left { gap: 0.75rem; }
 
   /* ────────── 自定义槽视图：槽卡片列表 ────────── */
   .slot-toolbar {
@@ -1021,17 +1077,32 @@ _EDITOR_HTML = r"""<!doctype html>
     padding: 0.25rem 0.6rem;
     font-size: 0.75rem;
   }
+  /* 自定义槽面板头：去掉标题/槽数，整行只放「重置所有页面 / 重置本页」两个按钮 */
+  .panel__head.slot-head {
+    align-items: center;
+    justify-content: flex-start;
+    gap: 0.5rem;
+  }
+  .slot-head button {
+    min-block-size: 1.9rem;
+    padding: 0.25rem 0.65rem;
+    font-size: 0.75rem;
+    white-space: nowrap;
+  }
   .slot-list {
     display: grid;
-    gap: 0.75rem;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+    grid-auto-rows: 1fr;   /* 所有行等高：拖动换位时格子几何恒定，落点判定与 FLIP 不抖 */
+    align-items: start;
+    gap: 0.625rem;
     margin: 0;
     padding: 0;
     list-style: none;
   }
   .slot-card {
     display: grid;
-    gap: 0.55rem;
-    padding: 0.75rem 0.875rem;
+    gap: 0.4rem;
+    padding: 0.6rem 0.75rem;
     border: 1px solid var(--line);
     border-inline-start: 0.25rem solid transparent;
     border-radius: 0.5rem;
@@ -1040,22 +1111,24 @@ _EDITOR_HTML = r"""<!doctype html>
   .slot-card[data-off="1"] { opacity: 0.62; }
   .slot-card__head {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.35rem;
+    min-inline-size: 0;
   }
-  .slot-card__toggle { display: inline-flex; align-items: center; gap: 0.3rem; }
+  .slot-card__toggle { display: inline-flex; align-items: center; gap: 0.25rem; flex: 0 0 auto; white-space: nowrap; }
+  .slot-card__toggle span { font-size: 0.75rem; }
   .slot-card__toggle input {
-    inline-size: 1.4rem;
-    block-size: 1.4rem;
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
     margin: 0;
     accent-color: var(--accent);
   }
   /* 拖拽手柄（modern-web-guidance: 专用手柄，touch-action/user-select 只作用于手柄） */
-  .slot-card__tools { display: inline-flex; align-items: center; gap: 0.25rem; margin-inline-start: auto; }
+  .slot-card__tools { display: inline-flex; align-items: center; gap: 0.2rem; margin-inline-start: auto; flex: 0 0 auto; }
   .slot-drag, .slot-del {
     display: inline-flex; align-items: center; justify-content: center;
-    inline-size: 2rem; block-size: 2rem; padding: 0;
+    inline-size: 1.75rem; block-size: 1.75rem; padding: 0;
     border: 1px solid var(--line-strong); border-radius: 0.375rem;
     background: transparent; color: var(--muted); cursor: pointer;
   }
@@ -1142,6 +1215,8 @@ _EDITOR_HTML = r"""<!doctype html>
     border-color: transparent !important;
     background: transparent !important;
     transition: transform 220ms cubic-bezier(0.33, 1, 0.68, 1),
+                left 220ms cubic-bezier(0.33, 1, 0.68, 1),
+                top 220ms cubic-bezier(0.33, 1, 0.68, 1),
                 box-shadow 220ms ease, border-color 220ms ease,
                 background-color 220ms ease, opacity 220ms ease !important;
     opacity: 0;
@@ -1163,12 +1238,15 @@ _EDITOR_HTML = r"""<!doctype html>
     min-block-size: 2rem;
   }
   .slot-card__name {
-    flex: 1 1 10rem;
+    flex: 1 1 auto;
     min-inline-size: 0;
-    min-block-size: 2rem;
-    padding: 0.25rem 0.5rem;
+    min-block-size: 1.9rem;
+    padding: 0.2rem 0.35rem;
     font-size: 0.875rem;
     font-weight: 650;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .slot-card__badges { display: flex; flex-wrap: wrap; gap: 0.25rem; }
   .slot-card__chips {
@@ -1188,17 +1266,70 @@ _EDITOR_HTML = r"""<!doctype html>
     font-size: 0.6875rem;
     overflow-wrap: anywhere;
   }
-  .slot-card__fonts { display: flex; flex-wrap: wrap; gap: 0.375rem; }
-  .slot-font-btn {
+  .slot-card__fonts { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.4rem; }
+  .slot-font-box {
+    position: relative;
+    flex: 1 1 9rem;
+    min-inline-size: 0;
+    display: flex;
+    min-block-size: 2.9rem;   /* 容器做大，减少点选/清除误触 */
+    border: 1px solid var(--line);
+    border-radius: 0.45rem;
+    background: var(--paper-1);
+  }
+  .slot-font-box[data-set="1"] { border-color: var(--accent); padding-inline-end: 2.05rem; }
+  .slot-font-box .slot-font-btn {
+    flex: 1 1 auto;
     display: inline-flex;
     align-items: center;
-    gap: 0.375rem;
-    min-block-size: 1.9rem;
-    padding: 0.25rem 0.5rem;
-    font-size: 0.75rem;
+    gap: 0.3rem;
+    min-inline-size: 0;
+    min-block-size: 2.75rem;
+    padding: 0.4rem 0.55rem;
+    border: 0;
+    border-radius: 0.4rem;
+    background: transparent;
+    font-size: 0.78rem;
+    text-align: start;
   }
-  .slot-font-btn b { font-weight: 650; }
-  .slot-font-btn[data-set="1"] { border-color: var(--accent); }
+  .slot-font-box .slot-font-btn:hover,
+  .slot-font-box .slot-font-btn:focus-visible { background: var(--accent-soft); }
+  .slot-font-box .slot-font-btn b { font-weight: 650; flex: 0 0 auto; }
+  .slot-clear-x {
+    position: absolute;
+    top: 50%;
+    translate: 0 -50%;        /* 与字体行文字垂直居中对齐（独立 translate，不被 button:active 覆盖） */
+    inset-inline-end: 0.3rem;
+    display: grid;
+    place-items: center;
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
+    min-block-size: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .slot-clear-x svg {
+    inline-size: 0.85rem;
+    block-size: 0.85rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+  }
+  .slot-clear-x:hover, .slot-clear-x:focus-visible {
+    background: transparent;
+    color: var(--err);
+  }
+  .slot-clear-x:active {
+    background: transparent;
+    color: var(--err);
+    transform: none;
+  }
+  .slot-clear-x:focus-visible { outline: 2px solid var(--err); outline-offset: 1px; }
   .slot-card__acts { display: flex; flex-wrap: wrap; gap: 0.375rem; }
   .slot-card__acts button {
     min-block-size: 1.75rem;
@@ -1255,8 +1386,8 @@ _EDITOR_HTML = r"""<!doctype html>
   /* 卡片内嵌预览条：用该槽当前字体渲染其实例文字，替代已删除的独立右栏 */
   .slot-preview {
     display: grid;
-    gap: 0.2rem;
-    padding: 0.5rem 0.625rem;
+    gap: 0.15rem;
+    padding: 0.4rem 0.55rem;
     border: 1px solid var(--spec-line);
     border-radius: 0.375rem;
     background: var(--spec-bg);
@@ -1274,8 +1405,44 @@ _EDITOR_HTML = r"""<!doctype html>
   .slot-preview__text .cjk { margin-inline-start: 0.4rem; }
   .slot-preview[data-off="1"] .slot-preview__text { opacity: 0.55; }
 
+  /* ────────── 自定义槽视图：编辑 selector / 预设库 dialog ────────── */
+  #slotSelectorDlg { inline-size: min(92vw, 38rem); }
+  .slot-dlg__head {
+    display: grid;
+    gap: 0.25rem;
+    padding: 1rem 1.25rem 0.75rem;
+    border-block-end: 1px solid var(--line);
+  }
+  .slot-dlg__head p { margin: 0; font-size: 0.75rem; color: var(--muted); }
+  .slot-dlg__body { display: grid; gap: 0.5rem; padding: 0.75rem 1.25rem; }
+  .slot-dlg__body textarea {
+    inline-size: 100%;
+    min-block-size: 12rem;
+    resize: vertical;
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+  .slot-dlg__body select, .slot-dlg__body input[type="number"] { min-block-size: 2rem; }
+  .slot-dlg__foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.625rem 1.25rem 0.875rem;
+    border-block-start: 1px solid var(--line);
+  }
   .zone-lib__hint { margin: 0; font-size: 0.75rem; color: var(--muted); line-height: 1.4; }
-  .zone-lib__list { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+  .zone-lib__list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+    align-items: start;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
   .zone-item {
     display: grid;
     gap: 0.35rem;
@@ -1319,25 +1486,24 @@ _EDITOR_HTML = r"""<!doctype html>
 
   /* ────────── 字体选择 dialog（复用） ────────── */
   #regionPicker { inline-size: min(92vw, 34rem); }
-  .region-picker__target { margin: 0; font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
-  /* target 与分类胶囊同一行：左对齐，胶囊跟随 */
-  .region-picker__row {
-    display: flex; align-items: center; gap: 0.625rem;
-    min-block-size: 1.75rem;
+  .region-picker__head {
+    display: grid;
+    gap: 0.25rem;
+    padding: 1rem 1.25rem 0.75rem;
+    border-block-end: 1px solid var(--line);
   }
+  .region-picker__target { margin: 0; font-size: 0.75rem; color: var(--muted); }
   .region-picker__body {
-    display: flex; flex-direction: column;
+    display: grid;
     gap: 0.5rem;
     min-block-size: 0;
-    flex: 1 1 auto;
     padding: 0.75rem 1.25rem;
   }
   /* 列表给足高度：9 个条目要能一次露全，不出现只露 6 项的截断 */
   .region-picker__list {
     display: grid;
     gap: 0.125rem;
-    flex: 1 1 auto;
-    min-block-size: 8rem;
+    max-block-size: min(26rem, calc(88dvh - 14rem));
     margin: 0;
     padding: 0;
     list-style: none;
@@ -1369,7 +1535,6 @@ _EDITOR_HTML = r"""<!doctype html>
   .region-picker__tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.25rem; }
   .region-picker__empty { padding: 1.25rem 0.5rem; text-align: center; font-size: 0.8125rem; color: var(--muted); }
   .region-picker__foot {
-    flex: 0 0 auto;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -1418,7 +1583,7 @@ _EDITOR_HTML = r"""<!doctype html>
     white-space: nowrap;
   }
   /* 标题行的计数贴标题，搬迁进来的操作按钮贴右缘 */
-  #regionPageCount, #regionMatrixCount { margin-inline-end: auto; }
+  #regionMatrixCount { margin-inline-end: auto; }
   #regionResetAllBtn, #regionResetPageBtn { min-block-size: 1.75rem; padding: 0.2rem 0.5rem; font-size: 0.72rem; white-space: nowrap; }
   /* 标题方案选择器：与重置按钮同一行、同高，标签用小字避免喧宾夺主 */
 
@@ -1840,6 +2005,9 @@ _EDITOR_HTML = r"""<!doctype html>
      关闭「不使用合成加粗」时由 body.allow-synth 放开，700 行才允许浏览器合成 */
   .specimen__line { margin: 0; overflow-wrap: anywhere; font-synthesis-weight: none; }
   body.allow-synth .specimen__line { font-synthesis-weight: auto; }
+  /* 全局斜体：样张卡所有语种行都按斜体显示（无真面时由浏览器合成 14°，与注入一致） */
+  .specimen.is-italic .specimen__line,
+  .specimen.is-italic .specimen__duo p { font-style: italic; }
   .specimen__line--en {
     font-size: clamp(1.5rem, 1.1rem + 1.6vw, 2.5rem);
     line-height: 1.12;
@@ -1899,7 +2067,7 @@ _EDITOR_HTML = r"""<!doctype html>
 
   dialog {
     inline-size: min(92vw, 46rem);
-    max-block-size: 92dvh;
+    max-block-size: 88dvh;
     padding: 0;
     border: 1px solid var(--line-strong);
     border-radius: 0.625rem;
@@ -1907,7 +2075,6 @@ _EDITOR_HTML = r"""<!doctype html>
     color: var(--ink);
     box-shadow: 0 2rem 5rem -2.5rem rgba(12, 10, 8, 0.7);
   }
-  dialog[open] { display: flex; flex-direction: column; }
   dialog::backdrop { background: rgba(12, 10, 8, 0.58); }
   .picker__head {
     display: flex;
@@ -1979,6 +2146,13 @@ _EDITOR_HTML = r"""<!doctype html>
     </div>
   </div>
   <div class="masthead__actions">
+    <div class="actions masthead__config">
+      <button type="button" id="copyLogBtn" class="ghost">复制日志</button>
+      <button type="button" id="refreshMapBtn" class="ghost">更新 UI 映射</button>
+      <button type="button" id="exportConfigBtn" class="ghost">导出配置</button>
+      <button type="button" id="importConfigBtn" class="ghost">导入配置</button>
+      <input type="file" id="configFileInput" accept=".json,application/json" hidden>
+    </div>
     <div class="theme">
       <button type="button" id="themeBtn" class="theme__btn" data-theme-choice="auto"
               title="主题：跟随系统；点击切换到亮色" aria-label="主题：跟随系统；点击切换到亮色">
@@ -1988,7 +2162,13 @@ _EDITOR_HTML = r"""<!doctype html>
       </button>
     </div>
   </div>
-  <p class="env" id="env">UA 读取中…</p>
+  <div class="masthead__meta">
+    <p class="env" id="env">UA 读取中…</p>
+    <div class="masthead__msg">
+      <p id="status" role="status" aria-live="polite"></p>
+      <p id="errbox" role="alert"></p>
+    </div>
+  </div>
 </header>
 
 <div class="viewbar">
@@ -2036,6 +2216,10 @@ _EDITOR_HTML = r"""<!doctype html>
           <input type="checkbox" id="ctlSynth">
           <label for="ctlSynth">不使用合成加粗</label>
         </div>
+        <div class="tune-toggle">
+          <input type="checkbox" id="ctlItalic">
+          <label for="ctlItalic">斜体</label>
+        </div>
       </div>
       <div class="tune-field">
         <div class="tune-head">
@@ -2059,8 +2243,6 @@ _EDITOR_HTML = r"""<!doctype html>
         </div>
         <p class="hint tune-msg" id="faceCacheMsg"></p>
       </div>
-      <p id="status" role="status" aria-live="polite"></p>
-      <p id="errbox" role="alert"></p>
     </section>
   </aside>
 
@@ -2093,7 +2275,7 @@ _EDITOR_HTML = r"""<!doctype html>
   <aside class="column column--right">
     <section class="panel panel--specimen" aria-labelledby="pvTitle">
       <div class="panel__head">
-        <h2 id="pvTitle">实时样张</h2>
+        <h2 id="pvTitle"></h2>
       </div>
       <div class="specimen">
         <p class="specimen__meta" id="pvFamily"></p>
@@ -2111,12 +2293,8 @@ _EDITOR_HTML = r"""<!doctype html>
 
 <section class="layout layout--slots" id="vp-region" role="tabpanel" aria-labelledby="vt-region" hidden>
   <aside class="column column--left">
-    <section class="panel" aria-labelledby="regionPageTitle">
-      <div class="panel__head">
-        <h2 id="regionPageTitle">页面</h2>
-        <span class="count" id="regionPageCount"></span>
-      </div>
-      <div class="region-pages" role="radiogroup" aria-labelledby="regionPageTitle">
+    <section class="panel panel--pages" aria-label="页面作用域">
+      <div class="region-pages" role="radiogroup" aria-label="页面作用域">
         <label class="region-page">
           <input type="radio" name="regionPage" value="main">
           <span class="region-page__name">首页</span>
@@ -2137,15 +2315,25 @@ _EDITOR_HTML = r"""<!doctype html>
           <span class="region-page__name">通知弹窗</span>
           <span class="region-page__id">toast</span>
         </label>
+        <label class="region-page">
+          <input type="radio" name="regionPage" value="shell">
+          <span class="region-page__name">壳层</span>
+          <span class="region-page__id">shell</span>
+        </label>
+        <label class="region-page">
+          <input type="radio" name="regionPage" value="unknown">
+          <span class="region-page__name">未确认</span>
+          <span class="region-page__id">unknown</span>
+        </label>
       </div>
     </section>
   </aside>
 
   <section class="column region-mid">
-    <section class="panel" aria-labelledby="slotTitle">
-      <div class="panel__head">
-        <h2 id="slotTitle">自定义槽</h2>
-        <span class="count" id="slotCount"></span>
+    <section class="panel" aria-label="自定义槽">
+      <div class="panel__head slot-head">
+        <button type="button" id="resetSlotsAllBtn" class="danger">重置所有页面</button>
+        <button type="button" id="resetSlotsPageBtn" class="ghost">重置本页</button>
       </div>
       <ul class="slot-list" id="slotList" role="list"></ul>
     </section>
@@ -2157,25 +2345,25 @@ _EDITOR_HTML = r"""<!doctype html>
         <h2 id="zoneLibTitle">注入区域库</h2>
         <span class="count" id="zoneLibCount"></span>
       </div>
+      <p class="zone-lib__hint" id="zoneLibHint">点击 ＋ 添加到槽列表，添加后在左侧卡片查看与预览</p>
       <ul class="zone-lib__list" id="zoneLibList" role="list"></ul>
     </section>
   </aside>
 </section>
 
-<dialog id="regionPicker" closedby="any" aria-labelledby="regionPickerTitle">
+<dialog id="regionPicker" closedby="any" aria-labelledby="regionPickerTarget">
   <div class="region-picker__body">
     <input type="search" id="regionPickerSearch" autocomplete="off" autocapitalize="none"
            spellcheck="false" placeholder="输入字体名称搜索，例如 Noto Sans CJK"
            aria-label="搜索字体族">
-    <div class="region-picker__row">
-    <p class="region-picker__target" id="regionPickerTarget"></p>
-    <div class="langbar" id="regionPickerLang" role="group" aria-label="筛选分类">
+    <div class="region-picker__bar">
+      <p class="region-picker__target" id="regionPickerTarget"></p>
+      <div class="langbar" id="regionPickerLang" role="group" aria-label="筛选分类">
       <button type="button" class="langpill is-active" data-lang="all">全部</button>
       <button type="button" class="langpill" data-lang="history">历史</button>
       <button type="button" class="langpill" data-lang="favorites">收藏</button>
       <button type="button" class="langpill" data-lang="latin">西文</button>
       <button type="button" class="langpill" data-lang="cjk">CJK</button>
-    </div>
     </div>
     <ul class="region-picker__list" id="regionPickerList" role="list"></ul>
   </div>
@@ -2188,6 +2376,26 @@ _EDITOR_HTML = r"""<!doctype html>
   </div>
 </dialog>
 
+<dialog id="slotSelectorDlg" closedby="any" aria-labelledby="slotSelectorTitle">
+  <div class="slot-dlg__head">
+    <h2 id="slotSelectorTitle">编辑 selector</h2>
+    <p id="slotSelectorHint">每行一条 CSS selector；逗号分隔的列表会在生成时逐项拆分。禁止 { } ; @ 等规则注入字符。</p>
+  </div>
+  <div class="slot-dlg__body">
+    <textarea id="slotSelectorText" spellcheck="false" aria-label="selector 列表，每行一条"></textarea>
+    <label>插入预设
+      <select id="slotSelectorPreset" aria-label="插入预设 selector"><option value="">（选择一个预设）</option></select>
+    </label>
+    <span class="count" id="slotSelectorCount"></span>
+  </div>
+  <div class="slot-dlg__foot">
+    <span class="count" id="slotSelectorStatus"></span>
+    <div class="actions">
+      <button type="button" id="slotSelectorCancel" class="ghost">取消</button>
+      <button type="button" id="slotSelectorOk">保存</button>
+    </div>
+  </div>
+</dialog>
 
 <script>
 (function () {
@@ -2371,7 +2579,7 @@ _EDITOR_HTML = r"""<!doctype html>
       return;
     }
     busy = true;
-    fetch(api(name), {
+    return fetch(api(name), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
@@ -2404,6 +2612,120 @@ _EDITOR_HTML = r"""<!doctype html>
     });
   }
 
+  // ---- 配置导出 / 导入（备份恢复）----
+  // 导出复用 post 的鉴权与状态提示。export_config 响应带完整 payload，
+  // post 内部 renderAll(data) 不会破坏面板；done 里再同步一次真实状态后下载。
+  function exportConfig() {
+    post("export_config", {}, "", function (data) {
+      if (latest) renderAll(latest, true);
+      try {
+        var cfg = data && data.config;
+        if (!cfg || typeof cfg !== "object") throw new Error("响应缺少 config");
+        // 导出文件带 app/version 包装：与导入端校验 app 对应，导出→导入可原样往返
+        var pack = { app: data.app, version: data.version, config: cfg };
+        var blob = new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = "DeckyFontPicker-config.json";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 0);
+        setStatus(slotText("config.exported"));
+      } catch (e) {
+        setErr(slotText("config.exportFailed") + "：" + (e && e.message ? e.message : e));
+      }
+    });
+  }
+
+  // 导入：隐藏 file input → FileReader → JSON.parse → post("import_config", {config: obj})。
+  // 成功由 post 用响应 payload 自动 renderAll 刷新；失败/解析错误走 setErr 红字提示。
+  function importConfigFile(e) {
+    var input = e.target;
+    var file = input.files && input.files[0];
+    input.value = "";  // 允许重复选同一个文件
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      var obj;
+      try { obj = JSON.parse(String(reader.result)); }
+      catch (err) { setErr(slotText("config.badJson")); return; }
+      post("import_config", { config: obj }, slotText("config.imported"), function (data) {
+        if (data && data.backup) setStatus(slotText("config.importedBackup") + data.backup);
+      });
+    };
+    reader.onerror = function () { setErr(slotText("config.readFailed")); };
+    reader.readAsText(file);
+  }
+
+  // 手动刷新 DeckThemes class 翻译表：Steam 更新后旧槽 selector 失效时点按钮强制拉新表并重生成槽 CSS
+  function refreshUiMap() {
+    var btn = el("refreshMapBtn");
+    if (!btn || btn.disabled) return;
+    var label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = slotText("config.updatingMap");
+    var p = post("refresh_translations", {}, "", function (data) {
+      var t = (data && data.translations) || {};
+      setStatus(slotText("config.mapUpdatedDetail")
+        .replace("{aliases}", String(t.aliases || 0))
+        .replace("{components}", String(t.components || 0)));
+    });
+    function restore() {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+    if (p && p.then) p.then(restore, restore);
+    else restore();
+  }
+
+  // 复制日志：后端只读返回最新日志尾部，前端写剪贴板（与插件面板「复制日志」同源）
+  function copyEditorLog() {
+    var btn = el("copyLogBtn");
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
+    var restore = function () { if (btn) btn.disabled = false; };
+    fetch(api("get_recent_log"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    }).then(function (res) {
+      return res.json();
+    }).then(function (data) {
+      if (!data || data.ok === false || typeof data.text !== "string") {
+        setErr(slotText("config.logFailed") + "：" + ((data && data.error) || slotText("config.logReadFail")));
+        return;
+      }
+      var text = data.text || "";
+      var done = function () {
+        setErr("");
+        setStatus(slotText("config.logCopied") + (data.file ? "（" + data.file + " · " + (data.lines || 0) + " 行）" : ""));
+      };
+      var fallback = function () {
+        var area = document.createElement("textarea");
+        area.value = text;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.focus();
+        area.select();
+        var ok = false;
+        try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+        document.body.removeChild(area);
+        if (ok) done();
+        else setErr(slotText("config.logFailed") + "：" + slotText("config.clipboardDenied"));
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(fallback);
+      } else {
+        fallback();
+      }
+    }).catch(function (e) {
+      setErr(slotText("config.logFailed") + "：" + (e && e.message ? e.message : e));
+    }).then(restore, restore);
+  }
+
   // ---- 渲染 -------------------------------------------------------------- //
 
   // 面板同款口径（dist/index.js L1716/1733/1748/1766 对齐）：
@@ -2430,8 +2752,15 @@ _EDITOR_HTML = r"""<!doctype html>
   function renderStrip(data) {
     var level = data.inject_level;
     var ok = level === "done" || level === "healed";
-    el("stripDot").setAttribute("data-state", level === "failed" ? "failed" : (ok ? "ok" : "idle"));
-    el("stripState").textContent = level === "failed" ? "应用失败" : (ok ? "已应用" : "尚未应用");
+    var failed = level === "failed";
+    // 分区（自定义槽）CSS 已生效且未被全局底座字体压制
+    var slotActive = !!(data && data.region_mode && !data.base_active);
+    el("stripDot").setAttribute("data-state", failed ? "failed" : ((slotActive || ok) ? "ok" : "idle"));
+    if (slotActive) {
+      el("stripState").textContent = failed ? "分区注入生效中（应用失败）" : "分区注入生效中";
+    } else {
+      el("stripState").textContent = failed ? "应用失败" : (ok ? "已应用" : "尚未应用");
+    }
   }
 
   function renderAll(data, force) {
@@ -2455,8 +2784,11 @@ _EDITOR_HTML = r"""<!doctype html>
     // 「按语言注入」开关与档位控件同步（D6 返工：面板 set_split_options 全集，护栏同款）
     syncCheck("ctlSplit", !!data.cjk_split, force);
     syncCheck("ctlSynth", data.synth_weight_none !== false, force);  // 缺省=开（后端口径）
+    syncCheck("ctlItalic", !!data.italic, force);  // 缺省=关
     // 预览卡与注入同口径消费禁合成开关：开=只有真实字重面参与匹配，关=允许合成
     document.body.classList.toggle("allow-synth", data.synth_weight_none === false);
+    var specBox = document.querySelector(".specimen");
+    if (specBox) specBox.classList.toggle("is-italic", !!data.italic);
     var pvMb = previewCacheMbOf(data);
     if (force || document.activeElement !== el("ctlPvCache")) {
       el("ctlPvCache").value = String(pvMb);
@@ -2684,6 +3016,16 @@ _EDITOR_HTML = r"""<!doctype html>
     requestSampleFont(item.family);  // 只对已渲染（视口附近）的行发请求
   }
 
+  function famRow(item, favorites, currentLatin, currentCjk, previewed, withSamples) {
+    var row = makeFamRowShell(withSamples);
+    row.addEventListener("click", function (event) {
+      if (event.target.closest("button")) return;  // 星标/族名/设西文/设中日韩 各自处理
+      previewFamily(item.family);
+    });
+    fillFamRow(row, item, favorites, currentLatin, currentCjk, previewed, withSamples, false);
+    return row;
+  }
+
   // ---- 字体库虚拟列表：只渲染视口附近的行，滚动复用节点，行高按内容测得后固定 ----
   var famUserScrolled = false;  // 用户手动滚动过才在重渲染后恢复位置
   var famScrollProgram = false;  // 程序恢复滚动时区分 scroll 事件
@@ -2895,11 +3237,13 @@ _EDITOR_HTML = r"""<!doctype html>
   // 红字错误条只留给路由层 / HTTP 层故障；成功回包也带最新状态矩阵，一并重渲染
   // （renderAll → renderPreview 会因 pvKey 命中直接返回，不重复加载）。
 
-  function loadFace(cssName, url, mime, weight) {
+  function loadFace(cssName, url, mime, weight, style) {
     var abs = absUrl(url);
     if (!abs) return Promise.reject(new Error("样张 URL 无效"));
     var fmt = MIME_FORMAT[mime] || "truetype";
-    var face = new FontFace(cssName, "url(" + abs + ") format('" + fmt + "')", { weight: String(weight) });
+    var desc = { weight: String(weight) };
+    if (style && style !== "normal") desc.style = style;
+    var face = new FontFace(cssName, "url(" + abs + ") format('" + fmt + "')", desc);
     return face.load().then(function (loaded) {
       document.fonts.add(loaded);
       return true;
@@ -2947,17 +3291,25 @@ _EDITOR_HTML = r"""<!doctype html>
     // 点选字体优先，否则跟随当前注入（首次进入默认展示注入字体）
     var family = pvPick || data.family;
     var pvFamily = el("pvFamily");
+    var pvTitle = el("pvTitle");
+    var pvStateBox = el("pvState").parentNode;
     pvFamily.textContent = "";
     if (!family) {
       pvKey = null;
       pvSetFaces(false);
       pvSamples(family);
-      el("pvState").textContent = (data.cjk_split ? "未选择西文字体" : "未选择全局字体") +
-        "，样张用系统字体显示。";
+      // 未注入时标题显示实际生效的系统 UI 字体（fontconfig 可能重定向到其他字体）
+      var effective = String(data.effective_font || "").trim();
+      pvTitle.textContent = effective || "系统字体";
+      el("pvState").textContent = "";
+      pvStateBox.hidden = true;
       el("pvProgress").hidden = true;
       return;
     }
-    var pickNote = (pvPick && pvPick !== data.family) ? "正在预览：" + family + "（尚未应用）" : "";
+    // 标题 = 选中的字体名称（不再固定显示「实时样张」）
+    pvTitle.textContent = family;
+    pvStateBox.hidden = false;
+    var pickNote = (pvPick && pvPick !== data.family) ? "尚未应用（仅预览）" : "";
     pvFamily.textContent = pickNote;
     if (pvKey === family) return;  // 该字体的样张已就绪/在途
     pvKey = family;
@@ -2967,7 +3319,7 @@ _EDITOR_HTML = r"""<!doctype html>
     fetch(api("preview_font"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ family: family })
+      body: JSON.stringify({ family: family, italic: true })
     }).then(function (res) {
       return res.text().then(function (txt) { return { status: res.status, txt: txt }; });
     }).then(function (r) {
@@ -2985,10 +3337,10 @@ _EDITOR_HTML = r"""<!doctype html>
       if (data2.url) {
         el("pvState").textContent = "样张字体加载中…";
         var jobs = [];
-        function addFace(url, mime, weight) {
-          var key = family + "|" + weight;
+        function addFace(url, mime, weight, style) {
+          var key = family + "|" + weight + (style === "italic" ? "|italic" : "");
           if (pvFaceDone[key]) return;
-          jobs.push(loadFace(cssName, url, mime, weight).then(function () {
+          jobs.push(loadFace(cssName, url, mime, weight, style).then(function () {
             pvFaceDone[key] = true;
           }).catch(function () { /* 单字重失败不影响其它面 */ }));
         }
@@ -2997,6 +3349,9 @@ _EDITOR_HTML = r"""<!doctype html>
           : [{ weight: 400, url: data2.url, mime: data2.mime }].concat(
               data2.bold_url ? [{ weight: 700, url: data2.bold_url, mime: data2.bold_mime }] : []);
         cardFaces.forEach(function (f) { addFace(f.url, f.mime, f.weight); });
+        (Array.isArray(data2.italic_faces) ? data2.italic_faces : []).forEach(function (f) {
+          addFace(f.url, f.mime, f.weight, "italic");
+        });
         Promise.all(jobs).then(function () {
           if (pvKey !== family) return;
           pvSetFaces(true, cssName);
@@ -3031,20 +3386,20 @@ _EDITOR_HTML = r"""<!doctype html>
     { id: "main", name: "首页" },
     { id: "menu", name: "主菜单" },
     { id: "qam", name: "快捷访问" },
-    { id: "toast", name: "通知弹窗" }
+    { id: "toast", name: "通知弹窗" },
+    { id: "shell", name: "壳层" },
+    { id: "unknown", name: "未确认" }
   ];
   var REGION_PAGE_BY_ID = {};
   REGION_PAGES.forEach(function (p) { REGION_PAGE_BY_ID[p.id] = p; });
 
-  var SLOT_BUILTIN_IDS = ["builtin_body", "builtin_heading", "builtin_control"];
+  var SLOT_BUILTIN_IDS = ["builtin_body"];
   var SLOT_NATIVE = "Steam 原生";
 
-  // 内嵌预览样本文案：按槽 id 取真实示例（沿用旧 REGION_ZONE_TEXT 机制，扩展为按槽）。
-  // 未列出的自定义槽回落到通用样张；每条都应是一句能看出字体差异的短文本。
+  // 内嵌预览样本文案：只显示真实界面文案（实机 observed / 预设 note），不再用虚构的通用样张。
+  // 按槽 id：旧内置槽保留拉丁 / 中文两段实测样张。
   var SLOT_SAMPLE = {
     builtin_body: { latin: "Last played today", cjk: "上次游玩：今天 09:12" },
-    builtin_heading: { latin: "Library", cjk: "游戏库" },
-    builtin_control: { latin: "PLAY", cjk: "开始游戏" },
     slot_game_title: { latin: "Elden Ring", cjk: "艾尔登法环" },
     slot_game_time: { latin: "Last played today", cjk: "上次游玩：今天" },
     slot_button_text: { latin: "PLAY / OK / Cancel", cjk: "开始 / 确定 / 取消" },
@@ -3055,27 +3410,109 @@ _EDITOR_HTML = r"""<!doctype html>
     slot_toast_empty: { latin: "No new notifications", cjk: "没有新通知" },
     slot_bigpic_button: { latin: "Smaller / Larger font", cjk: "更小 / 更大字体" }
   };
-  var SLOT_SAMPLE_DEFAULT = { latin: "Aa Bb Cc 123", cjk: "字体预览：游戏库" };
+  // 按槽名：当前槽的真实界面文字（实测 observed）。写死在本地，
+  // 不依赖异步加载的预设库，刷新 / 切换时文案不会跳变。
+  var SLOT_SAMPLE_BY_NAME = {
+    "游戏标题": "Slay the Spire",
+    "卡片副标题": "过去两周：49.9 小时",
+    "游戏时长": "游戏时间：1,862.9 小时",
+    "按钮文字": "开始游戏",
+    "快捷键提示": "F1 / Enter / Esc",
+    "最后运行日期": "最后运行日期 昨天",
+    "整页字体": "上次游玩：今天 09:12",
+    "顶栏时钟": "20:17",
+    "底栏提示文字": "菜单 / 选项 / 选择 / 返回"
+  };
 
   // i18n（spec §7）：当前语言 → en → key。当前 html lang=zh-CN，en 首版放占位。
   var SLOT_I18N = {
     "zh-CN": {
-      "slot.enabled": "启用", "slot.fontLatin": "西文", "slot.fontCjk": "中日韩", "slot.clearFont": "清除",
+      "slot.title": "自定义槽", "slot.add": "添加自定义槽", "slot.addFromPreset": "从预设库添加",
+      "slot.migrate": "从旧配置迁移", "slot.rollback": "回滚到旧配置", "slot.rebuildBuiltin": "一键重建内置槽",
+      "slot.name": "名称", "slot.enabled": "启用", "slot.selector": "selector",
+      "slot.selectorEdit": "编辑 selector", "slot.selectorHint": "每行一条 CSS selector；逗号分隔的列表会在生成时逐项拆分。禁止 { } ; @ 等规则注入字符。",
+      "slot.selectorEmpty": "暂无 selector（该槽不会生成规则）", "slot.selectorInsert": "插入预设",
+      "slot.fontLatin": "西文", "slot.fontCjk": "中日韩", "slot.chooseFont": "选择字体", "slot.clearFont": "清除", "slot.clearFontFor": "清除{0}",
+      "slot.priority": "优先级", "slot.descendants": "包含后代", "slot.pageScope": "页面作用域",
+      "slot.scriptSplit": "本槽脚本覆盖", "slot.inherit": "继承全局", "slot.splitOn": "分脚本", "slot.splitOff": "不分脚本",
+      "slot.italic": "斜体", "italic": "斜体", "subItalic": "斜体",
       "slot.builtin": "内置", "slot.origin.preset": "预设", "slot.origin.user": "自建", "slot.origin.migrated": "迁移",
-      "slot.empty": "还没有槽，添加一个或先从预设库选择。",
-      "zoneLib.title": "注入区域库", "zoneLib.emptyPage": "此页面暂无可用区域预设",
-      "zoneLib.add": "＋", "zoneLib.added": "✓", "zoneLib.empty": "暂无可用区域预设", "slot.addDone": "已添加槽",
+      "slot.verify.precise": "精确命中", "slot.verify.mishit": "误伤候选", "slot.verify.unverified": "未验证",
+      "slot.baseSuppressed": "全局字体压制中", "slot.native": "Steam 原生", "slot.empty": "还没有槽，添加一个或先从预设库选择。",
+      "slot.moveUp": "上移", "slot.moveDown": "下移", "slot.delete": "删除",
+      "slot.deleteConfirm": "确定删除这个槽？可从右侧区域库重新添加。",
+      "slot.rollbackConfirm": "确定回滚到旧配置？这会删除所有自定义槽，旧 regions 配置将重新生效。",
+      "slot.resetAll": "重置所有页面", "slot.resetPage": "重置本页",
+      "slot.resetAllDone": "已重置所有页面槽字体，全局字体保留",
+      "slot.resetPageDone": "已重置本页槽字体", "slot.preview": "预览", "slot.advanced": "高级", "slot.hideAdvanced": "收起高级",
+      "slot.selectorCount": "共 {n} 条", "slot.selectorInvalid": "含非法字符 { } ; @，已忽略该行",
+      "slot.presetTitle": "从预设库添加", "slot.presetAdd": "添加所选", "slot.presetHint": "预设来自实测证据，默认不启用；添加后可自行调整。",
+      "zoneLib.title": "注入区域库", "zoneLib.hint": "点击 ＋ 添加到槽列表，添加后在左侧卡片查看与预览", "zoneLib.hintPage": " 的注入区域，点 ＋ 加入", "zoneLib.emptyPage": "此页面暂无可用区域预设",
+      "zoneLib.add": "＋", "zoneLib.added": "✓", "zoneLib.empty": "暂无可用区域预设", "zoneLib.groupAny": "通用",
+      "slot.allPages": "所有页面", "slot.save": "保存", "slot.cancel": "取消", "slot.addDone": "已添加槽",
       "err.badSlotId": "槽 id 非法", "err.builtinImmutable": "内置槽不可变",
-      "err.emptySelector": "selector 不能为空", "err.badPageScope": "页面作用域非法"
+      "err.emptySelector": "selector 不能为空", "err.badPageScope": "页面作用域非法",
+      "config.export": "导出配置", "config.import": "导入配置",
+      "config.exportTip": "导出收藏 / 历史 / 字体等用户配置到 JSON 文件",
+      "config.importTip": "从 JSON 备份恢复用户配置（导入前自动备份当前配置）",
+      "config.exported": "配置已导出", "config.imported": "配置已导入",
+      "config.importedBackup": "配置已导入，原配置已备份到 ",
+      "config.exportFailed": "导出配置失败", "config.badJson": "配置文件解析失败：不是合法 JSON",
+      "config.readFailed": "读取配置文件失败",
+      "config.updateMap": "更新 UI 映射",
+      "config.updateMapTip": "从 DeckThemes 拉取最新 CSS class 翻译表并重新生成槽 CSS；Steam 更新后槽失效时点这里",
+      "config.updatingMap": "更新中…",
+      "config.mapUpdatedDetail": "UI 映射已更新：{aliases} 条别名 / {components} 个组件",
+      "config.copyLog": "复制日志",
+      "config.copyLogTip": "复制插件最新日志尾部到剪贴板",
+      "config.logCopied": "日志已复制",
+      "config.logFailed": "复制日志失败",
+      "config.logReadFail": "日志读取失败",
+      "config.clipboardDenied": "剪贴板不可用"
     },
     "en": {
-      "slot.enabled": "Enabled", "slot.fontLatin": "Latin", "slot.fontCjk": "CJK", "slot.clearFont": "Clear",
+      "slot.title": "Custom slots", "slot.add": "Add custom slot", "slot.addFromPreset": "Add from presets",
+      "slot.migrate": "Migrate old config", "slot.rollback": "Roll back to old config", "slot.rebuildBuiltin": "Rebuild built-in slots",
+      "slot.name": "Name", "slot.enabled": "Enabled", "slot.selector": "selector",
+      "slot.selectorEdit": "Edit selectors", "slot.selectorHint": "One CSS selector per line. Rule-injection chars { } ; @ are rejected.",
+      "slot.selectorEmpty": "No selectors (this slot emits no rules)", "slot.selectorInsert": "Insert preset",
+      "slot.fontLatin": "Latin", "slot.fontCjk": "CJK", "slot.chooseFont": "Choose font", "slot.clearFont": "Clear", "slot.clearFontFor": "Clear {0}",
+      "slot.priority": "Priority", "slot.descendants": "Include descendants", "slot.pageScope": "Page scope",
+      "slot.scriptSplit": "Script override", "slot.inherit": "Inherit global", "slot.splitOn": "Split scripts", "slot.splitOff": "No split",
+      "slot.italic": "Italic", "italic": "Italic", "subItalic": "Italic",
       "slot.builtin": "Built-in", "slot.origin.preset": "Preset", "slot.origin.user": "Custom", "slot.origin.migrated": "Migrated",
-      "slot.empty": "No slots yet. Add one or pick from presets.",
-      "zoneLib.title": "Injection zone library", "zoneLib.emptyPage": "No presets for this page",
-      "zoneLib.add": "+", "zoneLib.added": "✓", "zoneLib.empty": "No zone presets available", "slot.addDone": "Slot added",
+      "slot.verify.precise": "Precise", "slot.verify.mishit": "Mis-hit", "slot.verify.unverified": "Unverified",
+      "slot.baseSuppressed": "Suppressed by global font", "slot.native": "Steam native", "slot.empty": "No slots yet. Add one or pick from presets.",
+      "slot.moveUp": "Move up", "slot.moveDown": "Move down", "slot.delete": "Delete",
+      "slot.deleteConfirm": "Delete this slot? You can add it again from the zone library.",
+      "slot.rollbackConfirm": "Roll back to old config? All custom slots will be removed.",
+      "slot.resetAll": "Reset all pages", "slot.resetPage": "Reset page",
+      "slot.resetAllDone": "All page slot fonts reset; global font kept",
+      "slot.resetPageDone": "This page's slot fonts reset", "slot.preview": "Preview", "slot.advanced": "Advanced", "slot.hideAdvanced": "Hide advanced",
+      "slot.selectorCount": "{n} total", "slot.selectorInvalid": "Line ignored: illegal chars { } ; @",
+      "slot.presetTitle": "Add from presets", "slot.presetAdd": "Add selected", "slot.presetHint": "Presets come from verified evidence and are disabled by default.",
+      "zoneLib.title": "Injection zone library", "zoneLib.hint": "Click + to add a slot; view and preview it in the card after adding", "zoneLib.hintPage": " zones, click + to add", "zoneLib.emptyPage": "No presets for this page",
+      "zoneLib.add": "+", "zoneLib.added": "✓", "zoneLib.empty": "No zone presets available", "zoneLib.groupAny": "Any page",
+      "slot.allPages": "All pages", "slot.save": "Save", "slot.cancel": "Cancel", "slot.addDone": "Slot added",
       "err.badSlotId": "Invalid slot id", "err.builtinImmutable": "Built-in slot is immutable",
-      "err.emptySelector": "Selector cannot be empty", "err.badPageScope": "Invalid page scope"
+      "err.emptySelector": "Selector cannot be empty", "err.badPageScope": "Invalid page scope",
+      "config.export": "Export config", "config.import": "Import config",
+      "config.exportTip": "Export favorites / history / fonts and other user settings to a JSON file",
+      "config.importTip": "Restore user settings from a JSON backup (current config is backed up first)",
+      "config.exported": "Config exported", "config.imported": "Config imported",
+      "config.importedBackup": "Config imported, previous config backed up to ",
+      "config.exportFailed": "Failed to export config", "config.badJson": "Invalid config file: not valid JSON",
+      "config.readFailed": "Failed to read config file",
+      "config.updateMap": "Update UI mapping",
+      "config.updateMapTip": "Fetch the latest DeckThemes CSS class translation table and regenerate slot CSS; use this when slots stop working after a Steam update",
+      "config.updatingMap": "Updating…",
+      "config.mapUpdatedDetail": "UI mapping updated: {aliases} aliases / {components} components",
+      "config.copyLog": "Copy log",
+      "config.copyLogTip": "Copy the latest plugin log tail to the clipboard",
+      "config.logCopied": "Log copied",
+      "config.logFailed": "Failed to copy log",
+      "config.logReadFail": "Failed to read log",
+      "config.clipboardDenied": "Clipboard unavailable"
     }
   };
   function slotText(key, lang) {
@@ -3088,7 +3525,7 @@ _EDITOR_HTML = r"""<!doctype html>
   var regionPage = "main";
   try {
     var savedPage = localStorage.getItem("fp-editor-page");
-    if (savedPage === "main" || savedPage === "menu" || savedPage === "qam" || savedPage === "toast") {
+    if (savedPage === "main" || savedPage === "menu" || savedPage === "qam" || savedPage === "toast" || savedPage === "shell" || savedPage === "unknown") {
       regionPage = savedPage;
     }
   } catch (e) { /* 隐私模式忽略 */ }
@@ -3148,14 +3585,19 @@ _EDITOR_HTML = r"""<!doctype html>
   }
 
   function slotSample(slot) {
-    if (!slot) return SLOT_SAMPLE_DEFAULT;
+    if (!slot) return { latin: "", cjk: "" };
     // 优先：加槽时存下的真实 observed 样张
     if (slot.sample) {
       var t = cleanObserved(slot.sample);
       if (!t && slot.name === "游戏标题") t = "Slay the Spire";  // 首页大标题（实机）
       if (t) return { latin: t, cjk: "" };
     }
-    // 旧槽兜底：按 name 从库里反查 preset 的 note
+    // 其次：本地实测文案表（按槽 id，再按槽名）——不依赖预设库加载时序，文案恒定
+    var byId = SLOT_SAMPLE[slot.id];
+    if (byId) return byId;
+    var byName = SLOT_SAMPLE_BY_NAME[slot.name];
+    if (byName) return { latin: byName, cjk: "" };
+    // 再按 name 从预设库反查真实 observed note（自建槽名字碰巧同名预设时）
     for (var i = 0; i < zonePresets.length; i++) {
       var pz = zonePresets[i];
       if (pz && pz.name === slot.name && (pz.note || (pz.verify || {}).note)) {
@@ -3164,8 +3606,8 @@ _EDITOR_HTML = r"""<!doctype html>
         if (nt) return { latin: nt, cjk: "" };
       }
     }
-    var id = slot.id;
-    return (SLOT_SAMPLE[id] || SLOT_SAMPLE_DEFAULT);
+    // 兜底：槽自己的名字（真实文字；绝不显示虚构的通用样张）
+    return { latin: String(slot.name || slot.id || ""), cjk: "" };
   }
   // 预览字体：底座压制时走全局字体；未启用/无声明时回落 Steam 原生。
   // 槽的声明字体：新结构在 declared.latin/cjk，老结构在 font_latin/font_cjk。
@@ -3193,9 +3635,27 @@ _EDITOR_HTML = r"""<!doctype html>
     if (result === "mis-hit" || result === "mishit") return "slot.verify.mishit";
     return "slot.verify.unverified";
   }
+  function slotBadges(host, slot) {
+    var box = node("span", "slot-card__badges");
+    if (slot.builtin) box.appendChild(node("span", "region-badge", slotText("slot.builtin")));
+    var origin = slot.origin;
+    if (origin === "preset" || origin === "user" || origin === "migrated") {
+      box.appendChild(node("span", "region-badge region-badge--mute",
+        slotText("slot.origin." + origin)));
+    }
+    var verify = slot.verify;
+    var result = verify && verify.verify_result;
+    var vk = slotVerifyKey(result);
+    var cls = result === "precise" ? "region-badge region-badge--ok"
+      : (result ? "region-badge region-badge--warn" : "region-badge region-badge--mute");
+    var badge = node("span", cls, slotText(vk));
+    if (verify && verify.note) badge.title = String(verify.note) +
+      (verify.checked_at ? "（验证于 " + verify.checked_at + "）" : "");
+    box.appendChild(badge);
+    host.appendChild(box);
+  }
+
   function renderRegionPages(data) {
-    var list = slotsForPage(data, regionPage);
-    el("regionPageCount").textContent = list.length + " 槽";
     syncPageInputs();
   }
   // 只同步页面 radio 的选中态（不依赖 state，初始化时可立即调用）
@@ -3211,12 +3671,30 @@ _EDITOR_HTML = r"""<!doctype html>
     });
   }
 
+  function legacyDeclaredFallback(data) {
+    var pages = data && data.regions && data.regions.pages;
+    if (!pages) return false;
+    var found = false;
+    Object.keys(pages).forEach(function (p) {
+      var pg = pages[p] || {};
+      Object.keys(pg).forEach(function (rg) {
+        var d = pg[rg] && pg[rg].declared;
+        if (d && (d.latin || d.cjk)) found = true;
+      });
+    });
+    return found;
+  }
 
-  // ---- 拖拽排序：列表内滑动（实时换位 + CSS 过渡，不做浮层跟随）----
+
+  // ---- 拖拽排序：双列网格内滑动（实时换位 + 2D FLIP 过渡）----
+  // 网格里卡既可横向也可纵向换位。落点按「飞行体中心落在哪个格子」判定，
+  // 格子几何在拖动开始时快照（.slot-list 的 grid-auto-rows:1fr 保证行高一致、拖动期间格子不动），
+  // 不读会被换位改动的 offsetTop，所以不会反复换位/狂闪。
   // 按 modern-web-guidance：专用手柄 + 指针捕获 + 布局中点判落点；
   // CEF 126 无 moveBefore()（Chrome 133+），feature-detect 后回退 insertBefore。
-  // before() 移动会丢指针捕获 → 事件监听挂 document，并在移动后重设捕获。
   var dragState = null;
+  var FLIP_MS = 220;
+  var FLIP_EASE = "cubic-bezier(0.33, 1, 0.68, 1)";
 
   function moveNode(item, reference) {
     if (reference === null) {
@@ -3234,69 +3712,97 @@ _EDITOR_HTML = r"""<!doctype html>
     });
     post("reorder_slots", { ids: ids }, "已调整槽顺序");
   }
-  // 落点判定用布局位置（offsetTop/offsetHeight，不受 FLIP 动画中的 transform 干扰）。
-  // 规则：被拖卡（飞行体）盖住邻居 50% 就换位，上下方向对称——
-  //   向下：邻居被从上往下盖住 ≥50% → 插到它后面
-  //   向上：邻居被从下往上盖住 ≥50% → 插到它前面
-  // 判定基于飞行体自身位置而不是指针：按卡的哪里抓手感都一致
-  // （按指针判定时，捏着卡头拖会要求指针越过邻居中线，飞行体早已盖满邻居也不换位）。
-  // 前提：card 与 list 的 offsetParent 相同（实测同为 SECTION.panel）。
-  var DROP_COVER = 0.5;
-  function dropRef(list, item, gTop, gBottom) {
-    // 飞行体给的是视口坐标，卡片给的是列表内布局坐标（offsetTop），先统一到列表内
-    var listTop = list.getBoundingClientRect().top;
-    var yTop = gTop - listTop, yBottom = gBottom - listTop;
-    var base = list.offsetTop;
-    var cards = Array.prototype.slice.call(list.querySelectorAll(".slot-card"));
-    var idx = cards.indexOf(item);
-    if (idx < 0) return item.nextElementSibling;
-    var down = 0, i, c, top, h;
-    for (i = idx + 1; i < cards.length; i++) {
-      c = cards[i]; top = c.offsetTop - base; h = c.offsetHeight;
-      if ((yBottom - top) / h >= DROP_COVER) down++; else break;
+  function listCards(list) {
+    return Array.prototype.slice.call(list.querySelectorAll(".slot-card"));
+  }
+  // 几何快照：各格子相对列表左上角的位置/尺寸（行等高，拖动期间不变）
+  function snapshotCells(list) {
+    var lr = list.getBoundingClientRect();
+    return listCards(list).map(function (c) {
+      var r = c.getBoundingClientRect();
+      return { left: r.left - lr.left, top: r.top - lr.top, width: r.width, height: r.height };
+    });
+  }
+  // 落点判定：飞行体中心离哪个格子中心最近；带小死区，停在中线附近不来回换。
+  function pickCell(cells, px, py, cur) {
+    var best = -1, bestD = Infinity, i, c, dx, dy, d;
+    for (i = 0; i < cells.length; i++) {
+      c = cells[i];
+      dx = (px - (c.left + c.width / 2)) / c.width;
+      dy = (py - (c.top + c.height / 2)) / c.height;
+      d = dx * dx + dy * dy;
+      if (d < bestD) { bestD = d; best = i; }
     }
-    if (down > 0) {
-      var refIdx = idx + down + 1;
-      return refIdx < cards.length ? cards[refIdx] : null;   // null = 追加到末尾
+    if (cur >= 0 && cur < cells.length && best !== cur) {
+      c = cells[cur];
+      dx = (px - (c.left + c.width / 2)) / c.width;
+      dy = (py - (c.top + c.height / 2)) / c.height;
+      if (dx * dx + dy * dy <= bestD + 0.03) return cur;
     }
-    var up = 0;
-    for (i = idx - 1; i >= 0; i--) {
-      c = cards[i]; top = c.offsetTop - base; h = c.offsetHeight;
-      if ((top + h - yTop) / h >= DROP_COVER) up++; else break;
+    return best;
+  }
+  // 把 item 移到逻辑索引 targetIndex（0..n-1）；索引与格子序号一一对应
+  function moveItemToIndex(list, item, targetIndex) {
+    var cards = listCards(list);
+    var cur = cards.indexOf(item);
+    if (cur < 0 || cur === targetIndex) return false;
+    var others = cards.slice(0, cur).concat(cards.slice(cur + 1));
+    var ref = targetIndex < others.length ? others[targetIndex] : null;
+    moveNode(item, ref);
+    return true;
+  }
+  // FLIP：先量当前视觉位置（含在途 transform）→ mutate → 清掉 transform 量最终布局位置
+  // → 反向 translate(dx,dy) 落位后放掉。x/y 双向过渡，快速连续换位也从视觉当前位置起滑。
+  function flip(list, mutate) {
+    var cards = listCards(list);
+    var before = cards.map(function (c) { return c.getBoundingClientRect(); });
+    mutate();
+    for (var i = 0; i < cards.length; i++) {
+      cards[i].style.transition = "none";
+      cards[i].style.transform = "";
     }
-    if (up > 0) return cards[idx - up];
-    return item.nextElementSibling;                          // 位置不变
+    var after = cards.map(function (c) { return c.getBoundingClientRect(); });
+    var moved = [];
+    for (i = 0; i < cards.length; i++) {
+      var dx = before[i].left - after[i].left;
+      var dy = before[i].top - after[i].top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+      cards[i].style.transform = "translate(" + dx.toFixed(2) + "px," + dy.toFixed(2) + "px)";
+      moved.push(cards[i]);
+    }
+    if (!moved.length) {
+      for (i = 0; i < cards.length; i++) cards[i].style.transition = "";
+      return;
+    }
+    void list.offsetHeight;                    // 强制 reflow：让反向 transform 先落地
+    for (i = 0; i < cards.length; i++) {
+      if (moved.indexOf(cards[i]) >= 0) {
+        cards[i].style.transition = "transform " + FLIP_MS + "ms " + FLIP_EASE;
+        cards[i].style.transform = "";
+      } else {
+        cards[i].style.transition = "";
+      }
+    }
+  }
+  function clearFlipInline(list) {
+    listCards(list).forEach(function (c) {
+      c.style.transition = "";
+      c.style.transform = "";
+    });
+  }
+  // 键盘换位步长：当前排有几列（首行卡片数，最少 1）
+  function gridColumns(cards) {
+    if (!cards.length) return 1;
+    var top0 = cards[0].getBoundingClientRect().top, n = 0;
+    for (var i = 0; i < cards.length; i++) {
+      if (Math.abs(cards[i].getBoundingClientRect().top - top0) < 2) n++;
+      else break;
+    }
+    return Math.max(1, n);
   }
 
   function setupSlotDrag(handle, item) {
     var MIN_DRAG = 6;
-    var FLIP_MS = 220;
-    var EASE = "cubic-bezier(0.33, 1, 0.68, 1)";
-
-    // FLIP：mutate 改 DOM 前后各量一次 top，差值反向 transform 再放掉。
-    // 占位卡真实移动 → 空出的间距永远等于落点，兄弟卡靠 FLIP 平滑滑开
-    // （不再手算索引/让位距离，也就不会出现"该让的没让、让错方向"）。
-    function flip(list, mutate) {
-      var els = Array.prototype.slice.call(list.querySelectorAll(".slot-card"));
-      var before = els.map(function (el) { return el.getBoundingClientRect().top; });
-      mutate();
-      var moved = [];
-      for (var i = 0; i < els.length; i++) {
-        var dy = before[i] - els[i].getBoundingClientRect().top;
-        if (Math.abs(dy) < 0.5) continue;
-        els[i].style.transition = "none";
-        els[i].style.transform = "translateY(" + dy + "px)";
-        moved.push(els[i]);
-      }
-      if (!moved.length) return;
-      void list.offsetHeight;                    // 强制 reflow：让反向 transform 先落地
-      for (var j = 0; j < moved.length; j++) {
-        // 占位卡（dfp-drag-source）的 CSS 过渡只有 opacity，这里补上 transform 过渡
-        moved[j].style.transition = (moved[j] === item)
-          ? "transform " + FLIP_MS + "ms " + EASE : "";
-        moved[j].style.transform = "";
-      }
-    }
 
     // 整张卡都能拖（不必非得点左侧那个小按钮）；卡片里的控件（勾选框/按钮/输入框/
     // 下拉/链接）保持原有点击行为，不触发拖拽。
@@ -3316,7 +3822,8 @@ _EDITOR_HTML = r"""<!doctype html>
         sourceRect: rect,
         origNext: item.nextElementSibling,     // 取消（Esc / pointercancel）时回退到这里
         ghost: null, moved: false, keyboard: false,
-        scroller: null, raf: null, lastX: e.clientX, lastY: e.clientY
+        scroller: null, raf: null, lastX: e.clientX, lastY: e.clientY,
+        cells: null, target: -1
       };
       document.addEventListener("pointermove", onMove);
       document.addEventListener("pointerup", onUp);
@@ -3327,7 +3834,7 @@ _EDITOR_HTML = r"""<!doctype html>
       var g = st.item.cloneNode(true);
       g.classList.add("dfp-drag-ghost");
       // 飞行体要保留原宽度（否则 clone 后在 body 里宽度塌掉）
-      g.style.width = st.item.getBoundingClientRect().width + "px";
+      g.style.width = st.sourceRect.width + "px";
       // 清掉任何可能残留的 interactive 状态
       g.removeAttribute("data-current");
       g.removeAttribute("data-picked");
@@ -3352,22 +3859,31 @@ _EDITOR_HTML = r"""<!doctype html>
       return document.scrollingElement || document.documentElement;
     }
 
-    function applyDrag(st, clientX, clientY) {
-      // 飞行体：直接写 top/left（CSS transition: none）= 跟手零延迟
+    // 飞行体位置：按抓取偏移跟手，横竖都限制在列表范围内
+    function ghostPos(st, clientX, clientY) {
       var lr = st.list.getBoundingClientRect();
-      var top = clientY - st.offsetY;
-      var left = clientX - st.offsetX;
+      var w = st.sourceRect.width, h = st.sourceRect.height;
+      var top = clientY - st.offsetY, left = clientX - st.offsetX;
       if (top < lr.top) top = lr.top;
-      if (top > lr.bottom - st.sourceRect.height) top = lr.bottom - st.sourceRect.height;
-      st.ghost.style.left = left + "px";
-      st.ghost.style.top = top + "px";
+      if (top > lr.bottom - h) top = lr.bottom - h;
+      if (left < lr.left) left = lr.left;
+      if (left > lr.right - w) left = lr.right - w;
+      return { left: left, top: top };
+    }
 
-      // 落点变了才动 DOM：占位卡真实移动 + FLIP 让兄弟卡滑开
-      // （按飞行体自身的上下沿判定：盖住邻居 50% 即换位，上下对称）
-      var ref = dropRef(st.list, item, top, top + st.sourceRect.height);
-      if (ref !== item.nextElementSibling) {
-        flip(st.list, function () { moveNode(item, ref); });
-      }
+    function applyDrag(st, clientX, clientY) {
+      var pos = ghostPos(st, clientX, clientY);
+      st.ghost.style.left = pos.left + "px";
+      st.ghost.style.top = pos.top + "px";
+
+      // 落点：飞行体中心在网格里的位置 → 目标格索引；只在格子变化时动 DOM
+      var lr = st.list.getBoundingClientRect();
+      var cx = pos.left + st.sourceRect.width / 2 - lr.left;
+      var cy = pos.top + st.sourceRect.height / 2 - lr.top;
+      var next = pickCell(st.cells, cx, cy, st.target);
+      if (next < 0 || next === st.target) return;
+      st.target = next;
+      flip(st.list, function () { moveItemToIndex(st.list, item, next); });
     }
 
     // 拖到容器上下边缘时自动滚动（长列表够不到底部时必须）
@@ -3396,6 +3912,8 @@ _EDITOR_HTML = r"""<!doctype html>
             Math.abs(e.clientX - st.startX) < MIN_DRAG) return;
         st.moved = true;
         st.scroller = findScroller(st.list);
+        st.cells = snapshotCells(st.list);
+        st.target = listCards(st.list).indexOf(item);
         document.body.classList.add("dfp-dragging");
         // 克隆飞行体挂 body
         buildGhost(st);
@@ -3432,12 +3950,17 @@ _EDITOR_HTML = r"""<!doctype html>
         return;
       }
       if (dragState && dragState.keyboard && dragState.grabbed &&
-          (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+          (e.key === "ArrowUp" || e.key === "ArrowDown" ||
+           e.key === "ArrowLeft" || e.key === "ArrowRight")) {
         e.preventDefault();
-        var sib = e.key === "ArrowUp" ? item.previousElementSibling : item.nextElementSibling;
-        if (!sib || !sib.classList.contains("slot-card")) return;
-        var ref = e.key === "ArrowUp" ? sib : sib.nextElementSibling;
-        flip(item.parentNode, function () { moveNode(item, ref); });
+        var cards = listCards(item.parentNode);
+        var idx = cards.indexOf(item);
+        var cols = gridColumns(cards);
+        var delta = e.key === "ArrowLeft" ? -1 : (e.key === "ArrowRight" ? 1
+                  : (e.key === "ArrowUp" ? -cols : cols));
+        var next = Math.max(0, Math.min(cards.length - 1, idx + delta));
+        if (next === idx) return;
+        flip(item.parentNode, function () { moveItemToIndex(item.parentNode, item, next); });
         item.scrollIntoView({ block: "nearest", inline: "nearest" });
         handle.focus({ preventScroll: true });
       }
@@ -3450,7 +3973,7 @@ _EDITOR_HTML = r"""<!doctype html>
       if (st.raf) cancelAnimationFrame(st.raf);
       document.body.classList.remove("dfp-dragging");
 
-      // 取消：占位卡 FLIP 滑回原位（FLIP 刚落地时读它的 rect 就是原位）
+      // 取消：占位卡 FLIP 滑回原位（量的是当前视觉位置，半途也能平滑回去）
       if (!commit && (st.moved || st.keyboard) && st.origNext !== item.nextElementSibling) {
         flip(st.list, function () { moveNode(item, st.origNext); });
       }
@@ -3469,10 +3992,9 @@ _EDITOR_HTML = r"""<!doctype html>
       }
 
       item.classList.remove("dfp-drag-source", "dfp-dragged");
-      // 内联 transition 等落位动画收完再清，避免打断进行中的 transform 过渡
+      // 内联 transition/transform 等落位动画收完再清，避免打断进行中的 FLIP
       setTimeout(function () {
-        item.style.transition = "";
-        item.style.transform = "";
+        clearFlipInline(st.list);
       }, settle);
 
       if (commit && (st.moved || st.keyboard)) {
@@ -3483,7 +4005,7 @@ _EDITOR_HTML = r"""<!doctype html>
     }
   }
 
-  // 系统槽名形如「首页 · 按钮控件」：左边已选页面，展示时只留区域名，避免重复信息。
+  // 系统槽名形如「首页 · 整页字体」：左边已选页面，展示时只留区域名，避免重复信息。
   function displaySlotName(slot) {
     var n = slot && slot.name ? String(slot.name) : "";
     if (slot && slot.origin !== "user" && n.indexOf(" · ") >= 0) {
@@ -3510,10 +4032,22 @@ _EDITOR_HTML = r"""<!doctype html>
     toggle.appendChild(cb);
     toggle.appendChild(node("span", null, slotText("slot.enabled")));
     head.appendChild(toggle);
+    // 每槽独立斜体开关（只影响该槽规则；与全局斜体互不联动）
+    var italicToggle = node("label", "slot-card__toggle");
+    var italicCb = document.createElement("input");
+    italicCb.type = "checkbox";
+    italicCb.checked = slot.italic === true;
+    italicCb.setAttribute("aria-label", slotText("slot.italic") + "：" + (slot.name || slot.id));
+    italicCb.addEventListener("change", function () {
+      post("update_slot", { id: slot.id, italic: italicCb.checked },
+        (italicCb.checked ? "已开启斜体 " : "已关闭斜体 ") + (slot.name || slot.id));
+    });
+    italicToggle.appendChild(italicCb);
+    italicToggle.appendChild(node("span", null, slotText("slot.italic")));
+    head.appendChild(italicToggle);
     // 防错：所有槽都从库里加、名称是系统稳定标识，一律只读，避免改后忘记对应关系。
     var nameText = node("span", "slot-card__name slot-card__name--static");
     nameText.textContent = displaySlotName(slot) || slot.id || "";
-    nameText.title = "系统识别的区域，名称不可修改";
     head.appendChild(nameText);
     // 右上角工具：拖拽手柄 + 删除（内联 SVG，currentColor 随主题；有 aria-label）
     var tools = node("div", "slot-card__tools");
@@ -3570,15 +4104,34 @@ _EDITOR_HTML = r"""<!doctype html>
       if (slotSplit(data)) btn.appendChild(node("b", null, slotText(f[1]) + "："));
       btn.appendChild(node("span", null, family || SLOT_NATIVE));
       btn.addEventListener("click", function () { openSlotPicker(slot.id, f[0]); });
-      fonts.appendChild(btn);
+      var box = node("div", "slot-font-box");
+      if (hasOwn) box.setAttribute("data-set", "1");
+      box.appendChild(btn);
       if (hasOwn) {
-        var clr = node("button", "ghost", slotText("slot.clearFont"));
+        // 容器右上角红色 ×：点它清掉该脚本槽的字体（与主按钮分离，容器做大防误触）
+        var clearText = slotSplit(data)
+          ? slotText("slot.clearFontFor").replace("{0}", slotText(f[1]))
+          : slotText("slot.clearFont");
+        var clr = node("button", "slot-clear-x");
         clr.type = "button";
+        clr.title = clearText;
+        clr.setAttribute("aria-label", clearText + (family ? "：" + family : ""));
+        var xsvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        xsvg.setAttribute("viewBox", "0 0 12 12");
+        xsvg.setAttribute("aria-hidden", "true");
+        [[2,2,10,10],[10,2,2,10]].forEach(function (ln) {
+          var path = document.createElementNS("http://www.w3.org/2000/svg", "line");
+          path.setAttribute("x1", String(ln[0])); path.setAttribute("y1", String(ln[1]));
+          path.setAttribute("x2", String(ln[2])); path.setAttribute("y2", String(ln[3]));
+          xsvg.appendChild(path);
+        });
+        clr.appendChild(xsvg);
         clr.addEventListener("click", function () {
           post("set_slot_font", { id: slot.id, script: f[0], family: null }, "已清除字体");
         });
-        fonts.appendChild(clr);
+        box.appendChild(clr);
       }
+      fonts.appendChild(box);
     });
     li.appendChild(fonts);
 
@@ -3590,12 +4143,22 @@ _EDITOR_HTML = r"""<!doctype html>
     var cjk = slotPreviewFont(data, slot, "cjk");
     // 顶部字体标签已并入上方按钮（按钮直接显示实际生效字体），不再重复渲染
     var text = node("p", "slot-preview__text");
+    // 斜体预览与注入同口径：
+    //  - 底座字体生效：全局规则覆盖一切 → 跟随 data.italic（槽斜体被底座压制）；
+    //  - 底座为空：全局斜体是总开关，对所有文本生效（分区 CSS 全局规则 / 零字体兜底）；
+    //    全局斜体关时，槽自己的斜体独立生效，且不依赖槽是否设了字体（Steam 原生也能斜体）。
+    var previewItalic = slotBaseActive(data)
+      ? !!data.italic
+      : (!!data.italic || (slot.enabled !== false && slot.italic === true));
+    if (previewItalic) text.style.fontStyle = "italic";
     var sl = node("span", null, sample.latin);
     if (latin) sl.style.fontFamily = cssFamily(latin);
     text.appendChild(sl);
     if (sample.cjk) {
       var sc = node("span", "cjk", sample.cjk);
-      if (cjk) sc.style.fontFamily = cssFamily(cjk);
+      // 非分槽模式下槽的 latin 字体负责整段文字（含 CJK 回退），中文预览也用它，与注入一致
+      var cjkPv = cjk || (slotSplit(data) ? null : latin);
+      if (cjkPv) sc.style.fontFamily = cssFamily(cjkPv);
       text.appendChild(sc);
     }
     preview.appendChild(text);
@@ -3612,7 +4175,6 @@ _EDITOR_HTML = r"""<!doctype html>
     var list = slotsForPage(data, regionPage);
     var host = el("slotList");
     host.textContent = "";
-    el("slotCount").textContent = list.length + " 槽";
     if (!list.length) {
       host.appendChild(node("li", "slot-empty", slotText("slot.empty")));
       return;
@@ -3698,14 +4260,15 @@ _EDITOR_HTML = r"""<!doctype html>
     });
     el("zoneLibCount").textContent = pageName + " · " + items.length + " 项";
     el("zoneLibTitle").textContent = slotText("zoneLib.title");
+    el("zoneLibHint").textContent = pageName + slotText("zoneLib.hintPage");
     if (!items.length) {
       host.appendChild(node("li", "zone-lib__empty", slotText("zoneLib.emptyPage")));
       return;
     }
-    // 基础三项：仅当前页缺失时插入列表顶部，与其它库项同款样式
+    // 基础项（整页字体）：仅内容页面（main/menu/qam/toast）显示；壳层/未确认不是页面内容，不列
     var current = slotsOf(latest).map(function (x) { return x && x.id ? String(x.id) : ""; });
     var suffix = regionPage && regionPage !== "main" ? "_" + regionPage : "";
-    var basics = [
+    var basics = (regionPage === "shell" || regionPage === "unknown") ? [] : [
       ["builtin_body", "整页字体", "整页基线：决定本页整体字体"]
     ];
     var missingBasics = basics.filter(function (b) {
@@ -3733,6 +4296,8 @@ _EDITOR_HTML = r"""<!doctype html>
       if (Object.prototype.toString.call(extended) === "[object Array]") list = list.concat(extended);
       zonePresets = list;
       renderZoneLib();
+      // 预设库加载完成后重绘槽卡：同名预设反查文案的槽立即对齐，不随请求时序跳变
+      if (latest) renderRegionView(latest);
     }).catch(function (e) {
       var host = el("zoneLibList");
       if (host && !host.childNodes.length) {
@@ -3798,6 +4363,27 @@ _EDITOR_HTML = r"""<!doctype html>
     }
     var s = regionSlotOf(latest, t.page, t.region);
     return (s && s.declared && s.declared[t.script]) || null;
+  }
+
+  function openRegionPicker(page, region, script) {
+    regionPickerTarget = { page: page, region: region, script: script };
+    regionPickerPick = null;
+    regionPickerFamLang = "all";
+    bindRegionPickerLangOnce();
+    syncRegionPickerLang();
+    var target = REGION_PAGE_BY_ID[page].name + " · " + REGION_DEF_BY_ID[region].name;
+    // 关开关时只有一个字体槽，目标说明不带脚本名
+    if (regionIsSplit(latest)) {
+      target += " · " + (script === "latin" ? "西文" : "中日韩");
+    }
+    el("regionPickerTarget").textContent = target;
+    var input = el("regionPickerSearch");
+    input.value = "";
+    renderRegionPickerList("");
+    var dlg = el("regionPicker");
+    if (typeof dlg.showModal === "function") dlg.showModal();
+    else dlg.setAttribute("open", "");
+    input.focus();
   }
 
   function renderRegionPickerList(query) {
@@ -3950,6 +4536,10 @@ _EDITOR_HTML = r"""<!doctype html>
     post("set_split_options", { synth_weight_none: this.checked },
       this.checked ? "已关闭合成加粗" : "已允许合成加粗");
   });
+  el("ctlItalic").addEventListener("change", function () {
+    post("set_italic", { enabled: this.checked },
+      this.checked ? "「斜体」已开启" : "「斜体」已关闭");
+  });
   // 预览缓存滑块（§2.5.4 同 face 缓存口径）：input 更新 aria-valuetext/output，change 才提交
   el("ctlPvCache").addEventListener("input", function () {
     syncPvSlider(Number(this.value));
@@ -3988,6 +4578,31 @@ _EDITOR_HTML = r"""<!doctype html>
   // 「清空全局字体」：单击直接执行（无二次确认）
   el("resetBtn").addEventListener("click", function () {
     post("clear_base_font", {}, "已清空全局字体，区域声明已生效");
+  });
+
+  // 配置导出 / 导入：按钮文案与提示走 i18n 字典（HTML 默认中文，en 环境由 JS 覆盖）
+  el("exportConfigBtn").textContent = slotText("config.export");
+  el("importConfigBtn").textContent = slotText("config.import");
+  el("exportConfigBtn").title = slotText("config.exportTip");
+  el("importConfigBtn").title = slotText("config.importTip");
+  el("copyLogBtn").textContent = slotText("config.copyLog");
+  el("copyLogBtn").title = slotText("config.copyLogTip");
+  el("copyLogBtn").addEventListener("click", copyEditorLog);
+  el("refreshMapBtn").textContent = slotText("config.updateMap");
+  el("refreshMapBtn").title = slotText("config.updateMapTip");
+  el("refreshMapBtn").addEventListener("click", refreshUiMap);
+  el("exportConfigBtn").addEventListener("click", exportConfig);
+  el("importConfigBtn").addEventListener("click", function () { el("configFileInput").click(); });
+  el("configFileInput").addEventListener("change", importConfigFile);
+
+  // 自定义槽面板头两个重置按钮：只清槽字体声明（保留槽定义），全局字体不动
+  el("resetSlotsAllBtn").textContent = slotText("slot.resetAll");
+  el("resetSlotsPageBtn").textContent = slotText("slot.resetPage");
+  el("resetSlotsAllBtn").addEventListener("click", function () {
+    post("reset_regions_all", {}, slotText("slot.resetAllDone"));
+  });
+  el("resetSlotsPageBtn").addEventListener("click", function () {
+    post("reset_region_page", { page: regionPage }, slotText("slot.resetPageDone"));
   });
 
   // ---- 主题单按钮：点击循环；方向键也可切换，Enter/Space 走原生 click ----

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import os
 import time
 import uuid
@@ -12,9 +13,11 @@ from .config import (DYNAMIC_PREFIX, FALLBACK_TABS, INTERNAL_FAMILY, INTERNAL_FA
                      WINDOW_DELAY, WINDOW_TOTAL, _CEF_CACHE, _FT_CACHE, _LIVE, _PREVIEW_STATS)
 from .util import (_KeyedError, _elapsed_ms, _recent_log, _require_fonttools_if_needed,
                    _fonttools_refresh, log)
-from .fonts import _fallback_families, _family_map, _pick_faces, list_families
+from .fonts import (_fallback_families, _family_map, _pick_faces, _pick_italic_faces,
+                    effective_ui_font, guard_italic_faces, list_families)
+from .italic_clip import italic_clip_css
 from .region import (HEADING_MODES, REGION_FALLBACK_CHAIN, REGION_IDS, REGION_PAGES,
-                     REGION_SCRIPTS, build_region_css, has_declarations,
+                     SLOT_PAGE_SCOPES, REGION_SCRIPTS, build_region_css, has_declarations,
                      normalize_heading_mode, normalize_profiles, page_of_tab,
                      prepare_region_faces, region_cache_names, region_summary,
                      resolve_page, normalize_slots, regions_to_slots, slot_cache_names,
@@ -24,12 +27,14 @@ from .state import (_clean_favorites, _expand_level_of, _face_cache_mb_of,
                     _heal_stamp, _inject_status, _norm_face_cache_mb,
                     _norm_expand, _norm_level, _norm_preview_cache_mb,
                     _preview_cache_mb_of, _preview_level_of, _push_history,
-                    _read_state_with_actions, read_state, write_state)
+                    _read_state_with_actions, _state_path, read_state, write_state)
 from .cache import (_NoSampleGlyphs, _clear_font_cache, _ensure_font_file, _ensure_latin_file,
                     _is_cache_file, _prepare_preview_face, _prepare_preview_faces,
+                    _prepare_preview_italic_faces,
                     _prune_font_cache, _prune_preview_cache, _protected_cache_files)
 from .cef import (DESKTOP_CONFIG_TOKEN_KEY, FontServer, _cef_fetch, _cef_port_hint,
                   _cef_titles, _remove_css, _replace_css, _scan_uid, _style_exists)
+from . import deckthemes
 from .editor import config_url
 
 
@@ -73,6 +78,132 @@ def _clear_last_error():
 
 
 # --------------------------------------------------------------------------- #
+# 用户配置导出 / 导入（备份恢复）：纯函数辅助
+# --------------------------------------------------------------------------- #
+
+# 用户配置字段白名单：导出只带这些，导入只替换这些。
+# 机器字段 DESKTOP_CONFIG_TOKEN_KEY / uid / inject_at / heal_at / _v 永不进出。
+CONFIG_USER_FIELDS = (
+    "history", "favorites", "family", "family_cjk", "cjk_split",
+    "synth_weight_none", "italic", "custom_slots", "preview_level",
+    "face_cache_mb", "preview_cache_mb", "heading_mode", "expand_level", "mode",
+)
+CONFIG_APP_NAME = "DeckyFontPicker"
+CONFIG_APP_VERSION = "2.3.1"
+
+
+def _export_config_fields(state):
+    """挑出 state 里的用户配置字段深拷贝（纯函数，不读写盘）。"""
+    out = {}
+    for key in CONFIG_USER_FIELDS:
+        if key in state:
+            out[key] = copy.deepcopy(state[key])
+    return out
+
+
+def _norm_name_list(raw):
+    """名字列表收敛：只留非空 str、去重（纯函数）。"""
+    out = []
+    for name in raw:
+        if isinstance(name, str) and name.strip() and name not in out:
+            out.append(name)
+    return out
+
+
+def _normalize_config_fields(fields):
+    """校验并收敛导入的用户配置字段（纯函数，不写盘）。
+
+    - history / favorites / custom_slots 必须是 list，否则 ValueError（拒绝导入）；
+    - family / family_cjk 非非空 str 收敛为 None；三个 bool 开关按 bool() 收敛；
+    - 档位 / 枚举用 state._norm_* 与 region.normalize_* 收敛，非法值取缺省；
+    - 返回新 dict，只含 CONFIG_USER_FIELDS 中实际出现的键。
+    """
+    if not isinstance(fields, dict):
+        raise ValueError("配置内容必须是 JSON 对象")
+    out = {}
+    for key in ("history", "favorites", "custom_slots"):
+        if key in fields:
+            value = fields[key]
+            if not isinstance(value, list):
+                raise ValueError(f"配置字段 {key} 必须是数组")
+            out[key] = copy.deepcopy(value)
+    for key in ("family", "family_cjk"):
+        if key in fields:
+            value = fields[key]
+            out[key] = value if isinstance(value, str) and value.strip() else None
+    for key in ("cjk_split", "synth_weight_none", "italic"):
+        if key in fields:
+            value = fields[key]
+            if isinstance(value, bool):
+                out[key] = value
+            elif isinstance(value, int) and value in (0, 1):
+                out[key] = bool(value)
+            else:
+                raise ValueError(f"配置字段 {key} 必须是布尔值")
+    if "preview_level" in fields:
+        out["preview_level"] = _norm_level(fields["preview_level"], 2)
+    if "expand_level" in fields:
+        out["expand_level"] = _norm_expand(fields["expand_level"], 1)
+    if "face_cache_mb" in fields:
+        out["face_cache_mb"] = _norm_face_cache_mb(fields["face_cache_mb"])
+    if "preview_cache_mb" in fields:
+        out["preview_cache_mb"] = _norm_preview_cache_mb(fields["preview_cache_mb"])
+    if "heading_mode" in fields:
+        out["heading_mode"] = normalize_heading_mode(fields["heading_mode"])
+    if "mode" in fields:
+        value = fields["mode"]
+        out["mode"] = value if isinstance(value, str) and value else MODE_EXTRACT
+    if "history" in out:
+        out["history"] = _norm_name_list(out["history"])
+    if "favorites" in out:
+        out["favorites"] = _norm_name_list(out["favorites"])
+    if "custom_slots" in out:
+        out["custom_slots"] = normalize_slots(out["custom_slots"])
+    return out
+
+
+def _merge_config_fields(state, fields):
+    """把校验过的用户字段写进 state 副本（纯函数），机器字段保持本机原值。
+
+    备份里出现的用户字段整体替换本机同名字段；备份里没有的字段保留本机值
+    （旧备份缺新字段时无感升级，不误删当前配置）。
+    """
+    out = dict(state)
+    for key in CONFIG_USER_FIELDS:
+        if key in fields:
+            out[key] = copy.deepcopy(fields[key])
+    return out
+
+
+def _backup_state_file():
+    """把当前 state.json 按原字节复制到同目录 .bak-import-<时间戳>。
+
+    同秒重复导入追加 -2/-3 避免覆盖；无原文件返回 None。
+    """
+    path = _state_path()
+    if not os.path.exists(path):
+        return None
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = f"{path}.bak-import-{stamp}"
+    index = 2
+    while os.path.exists(backup):
+        backup = f"{path}.bak-import-{stamp}-{index}"
+        index += 1
+    with open(path, "rb") as src:
+        raw = src.read()
+    with open(backup, "wb") as dst:
+        dst.write(raw)
+    return backup
+
+
+def _config_export_dir():
+    """配置导出目录：~/Downloads（存在且可写）否则 ~。也作导入文件选择器起始目录。"""
+    home = os.path.expanduser("~")
+    downloads = os.path.join(home, "Downloads")
+    return downloads if os.path.isdir(downloads) and os.access(downloads, os.W_OK) else home
+
+
+# --------------------------------------------------------------------------- #
 # 自定义槽：纯函数辅助（供 RPC 与注入路径共用）
 # --------------------------------------------------------------------------- #
 
@@ -83,40 +214,27 @@ _UNSET = object()
 # selector 注入防护：用户只能写选择器，不能写规则体/新规则/at-rule（§9.4）。
 _SELECTOR_FORBIDDEN = frozenset("{};@")
 
-# 三个内置槽的可重建 id（D1：全部可删，删后一键重建）。
-BUILTIN_SLOT_IDS = ("builtin_body", "builtin_heading", "builtin_control")
+# 唯一内置槽的可重建 id（D1：可删，删后一键重建）。
+BUILTIN_SLOT_IDS = ("builtin_body",)
 
-# 内置槽模板（§2.3 三区退化映射）。presets.py 只提供 CORE/EXTENDED 预设，内置模板放这里；
-# rebuild_builtin 按 id 取一份深拷贝重建（幂等）。
+# 内置槽模板（§2.3）：只保留 builtin_body（整页字体）。presets.py 只提供
+# CORE/EXTENDED 预设，内置模板放这里；rebuild_builtin 按 id 取深拷贝重建（幂等）。
 BUILTIN_SLOTS = {
     "builtin_body": {
         "id": "builtin_body", "name": "整页字体", "enabled": True, "builtin": True,
         "origin": "preset", "page_scope": [], "selectors": [], "descendants": False,
         "priority": 0, "script_split": None, "font_latin": None, "font_cjk": None,
     },
-    "builtin_heading": {
-        "id": "builtin_heading", "name": "标题", "enabled": True, "builtin": True,
-        "origin": "preset", "page_scope": [], "selectors": ["h1,h2,h3,h4,h5,h6"],
-        "descendants": True, "priority": 10, "script_split": None,
-        "font_latin": None, "font_cjk": None,
-    },
-    "builtin_control": {
-        "id": "builtin_control", "name": "按钮控件", "enabled": True, "builtin": True,
-        "origin": "preset", "page_scope": [],
-        "selectors": ["[role=button]", "[role=menuitem]", "[role=tab]"],
-        "descendants": False, "priority": 20, "script_split": None,
-        "font_latin": None, "font_cjk": None,
-    },
 }
 
 
 def _norm_page_scope(raw):
-    """页面作用域收敛：只保留 main/menu/qam/toast，去重；空结果 = []（全页）。"""
+    """页面作用域收敛：只保留 SLOT_PAGE_SCOPES（main/menu/qam/toast/shell/unknown），去重；空结果 = []（全页）。"""
     if not isinstance(raw, (list, tuple)):
         return []
     out = []
     for page in raw:
-        if page in REGION_PAGES and page not in out:
+        if page in SLOT_PAGE_SCOPES and page not in out:
             out.append(page)
     return out
 
@@ -162,6 +280,25 @@ def _slots_have_fonts(slots):
     return False
 
 
+def _slots_have_italic(slots):
+    """是否有任何启用槽勾选了斜体（槽斜体是分区注入的一部分，不依赖槽字体）。"""
+    for slot in slots or []:
+        if not isinstance(slot, dict) or not slot.get("enabled", True):
+            continue
+        if slot.get("italic"):
+            return True
+    return False
+
+
+def _slots_have_styles(slots):
+    """是否有任何启用槽声明了可注入样式（字体或斜体）。
+
+    槽斜体即使没有槽字体也要走分区注入（Steam 原生字体上只注入 font-style），
+    所以不能只用 _slots_have_fonts 决定是否进入分区路径。
+    """
+    return _slots_have_fonts(slots) or _slots_have_italic(slots)
+
+
 def _slots_for_page(slots, page):
     """按 page_scope 过滤 enabled 槽并按 priority 升序排列（默认 priority=数组下标）。
 
@@ -189,19 +326,72 @@ def _base_active_of(state):
 
 
 def _slots_from_state(state):
-    """读取优先级（§3.1）：custom_slots 为权威；缺失（非 list）则从 regions 生成只读视图。
+    """读取优先级（§3.1）：custom_slots 为权威；缺失（非 list）时默认零槽。
 
-    视图是纯函数产物，绝不回写 state。custom_slots 是空 list 时同样权威 = 零槽。
+    中间「自定义槽」列表默认空：不再从 regions 自动生成视图槽，用户必须从
+    右侧「注入区域库」点 ＋ 显式创建。custom_slots 是空 list 同样 = 零槽。
     """
     raw = state.get("custom_slots")
     if isinstance(raw, list):
         return normalize_slots(raw)
-    return regions_to_slots(state.get("regions"))
+    return []
+
+
+def _clear_slots_fonts(state, page=None):
+    """重置槽字体声明：page=None 清全部，否则只清本页可见的槽（含 page_scope=[]）。
+
+    只动 font_latin / font_cjk / italic，保留槽定义（name/selectors/page_scope/enabled）。
+    直接操作原始 custom_slots 列表，避免 normalize_slots 丢字段。返回被清的数量。
+    """
+    raw = state.get("custom_slots")
+    if not isinstance(raw, list):
+        return 0
+    changed = 0
+    for slot in raw:
+        if not isinstance(slot, dict):
+            continue
+        scope = slot.get("page_scope")
+        if page is not None and isinstance(scope, list) and scope and page not in scope:
+            continue
+        hit = False
+        if slot.get("font_latin") not in (None, ""):
+            slot["font_latin"] = None
+            hit = True
+        if slot.get("font_cjk") not in (None, ""):
+            slot["font_cjk"] = None
+            hit = True
+        if slot.get("italic"):
+            slot["italic"] = False
+            hit = True
+        if hit:
+            changed += 1
+    return changed
 
 
 def _protected_slot_names(state, families):
     """按当前生效槽反推缓存保护集（零抽取），并入启动/清缓存的保护名单。"""
-    return slot_cache_names(_slots_from_state(state), families)
+    return slot_cache_names(_slots_from_state(state), families,
+                            synth_none=bool(state.get("synth_weight_none", True)),
+                            split=bool(state.get("cjk_split")))
+
+
+# --------------------------------------------------------------------------- #
+# 零字体斜体兜底 CSS（纯函数）
+# --------------------------------------------------------------------------- #
+
+def italic_only_css(state):
+    """没有字体可注入时，全局斜体开关仍作为独立全局样式生效（纯函数：只读 state）。
+
+    选择器与 _build_css 的全局规则同款（:root, html body, html body *），靠更高的
+    特异性压过主题；font-synthesis-weight 与 _build_css 同口径（缺省开），只关字重
+    合成、不碰斜体合成。斜体合成墨迹越界同样需要追加裁切补偿规则（与 _build_css
+    斜体分支同款），否则零字体兜底路径下仍会裁切。
+    """
+    rule = ":root, html body, html body * { font-style: italic !important;"
+    if state.get("synth_weight_none", True):
+        rule += " font-synthesis-weight: none !important;"
+    rule += " }"
+    return "\n".join([rule] + italic_clip_css())
 
 
 # --------------------------------------------------------------------------- #
@@ -218,6 +408,8 @@ class Plugin:
         self._css = None
         # 分区模式：page -> CSS（四页各一份）。底座非空时恒空，_css_for 回落 self._css。
         self._css_pages = {}
+        # 当前注入的是「零字体斜体兜底」CSS（不含任何 @font-face）；有字体时恒 False。
+        self._italic_only = False
         self._family = None
         self._detail = {}
         self._dyn_task = None
@@ -254,6 +446,7 @@ class Plugin:
         plugin._server._plugin = plugin  # 桌面编辑器 /config API 反查插件实例（与既有 RPC 同核）
         plugin._server._bridge = plugin._bridge_call
         plugin._loop = asyncio.get_running_loop()
+        deckthemes.set_on_change(plugin._on_translations_changed)
         plugin._server.start()
         state, actions = _read_state_with_actions()
         family = state.get("family")
@@ -330,8 +523,13 @@ class Plugin:
                 state["custom_slots"] = slots
                 write_state(state)
         if not family and not (state.get("cjk_split") and state.get("family_cjk")):
-            # 底座为空：只有生效槽声明时才需要恢复（否则是真的零注入，直接返回）
-            if not _slots_have_fonts(plugin._slots_of(state)):
+            # 底座为空：只有生效槽声明（字体或斜体）时才需要恢复
+            if not _slots_have_styles(plugin._slots_of(state)):
+                # 真正的零注入：全局斜体仍作为独立样式生效，走兜底注入并按现有模式开窗口
+                if state.get("italic"):
+                    log("启动恢复：零字体 + 全局斜体开，走零字体斜体兜底注入")
+                    await plugin._apply_italic_only()
+                    await plugin._start_inject_window()
                 return
             log("底座为空但有槽声明：按分区模式恢复")
         result = await plugin._apply(family)
@@ -346,6 +544,7 @@ class Plugin:
 
     async def _unload(self):
         plugin = _bind(self)
+        deckthemes.set_on_change(None)
         await plugin._stop_toast_watcher()
         await plugin._cancel_dyn()
         await plugin._stop_window()
@@ -359,12 +558,14 @@ class Plugin:
         families = await asyncio.to_thread(_family_map)
         return list_families(families)
 
-    async def get_preview_font(self, family):
+    async def get_preview_font(self, family, italic=False):
         """列表样张懒加载：为 family 准备一份只含样张字符的 @font-face URL。
 
         前端只有在实际滚进视口的预览行才调用（IntersectionObserver 驱动），
         URL 由 FontServer 注册，CEF 里 @font-face + 本地 127.0.0.1 真绑定生效；
         不调用就不抽面、不占缓存名额。返回 {ok, url, mime}。
+        italic=True（预览卡专用）时额外返回 italic_faces，供 font-style:italic
+        命中与注入同口径的真斜体面；列表行不传，避免为每族多抽斜体子集。
         """
         plugin = _bind(self)
         port = getattr(getattr(plugin, "_server", None), "port", None)
@@ -423,6 +624,22 @@ class Plugin:
             if bold is not base:
                 result["bold_url"] = bold["url"]
                 result["bold_mime"] = bold["mime"]
+        if italic:
+            italic_registered = []
+            try:
+                italic_faces = await asyncio.to_thread(_prepare_preview_italic_faces, family)
+            except Exception as exc:
+                log(f"预览斜体准备失败 {family!r}: {exc}")
+                italic_faces = []
+            for weight, pair in (italic_faces or []):
+                path, mime = pair
+                try:
+                    url = plugin._server.register(path, mime)
+                except Exception as exc:
+                    log(f"预览斜体字重 {weight} 注册失败 {family!r}: {exc}，跳过该字重")
+                    continue
+                italic_registered.append({"weight": weight, "url": url, "mime": mime})
+            result["italic_faces"] = italic_registered
         _stat(True, "ok")
         return result
 
@@ -553,6 +770,33 @@ class Plugin:
             return plugin._payload()
         return await plugin._apply(family)
 
+    async def set_italic(self, enabled):
+        """全局斜体开关（state.italic，默认关）：写盘后按当前字体重新注入。"""
+        plugin = _bind(self)
+        state = read_state()
+        value = bool(enabled)
+        changed = bool(state.get("italic", False)) != value
+        if not changed:
+            return plugin._payload()
+        state["italic"] = value
+        write_state(state)
+        log(f"全局斜体开关更新：italic={value}")
+        state_now = read_state()
+        if not value and plugin._italic_only:
+            # 关闭斜体且当前是零字体兜底：直接拆除兜底 CSS，不重新注入任何东西
+            await plugin._teardown_all()
+            plugin._italic_only = False
+            return plugin._payload()
+        family = plugin._family or state_now.get("family")
+        if not family and not (state_now.get("cjk_split") and state_now.get("family_cjk")):
+            # 零底座：只有槽里也没声明（字体或斜体）时全局斜体才走兜底
+            if not _slots_have_styles(plugin._slots_of(state_now)):
+                if value:
+                    return await plugin._apply_italic_only()
+                return plugin._payload()
+        # 有底座或槽字体：走 _apply 重新生成含/不含全局斜体规则的 CSS
+        return await plugin._apply(family)
+
     async def _teardown_all(self):
         """统一拆卸序列：取消动态注入任务、停注入窗口、移除全部样式并清内存态。
         返回移除的样式条数。不停字体服务（重开开关选字时 register 会按需自起）。"""
@@ -564,6 +808,7 @@ class Plugin:
         plugin._css_pages = {}
         plugin._family = None
         plugin._detail = {}
+        plugin._italic_only = False
         return removed
 
     async def reset_font(self):
@@ -578,10 +823,14 @@ class Plugin:
         state.pop("inject_failed_at", None)
         state.pop("heal_at", None)
         write_state(state)
-        _clear_last_error()
         # 1.4.33 D1：不再停字体服务（桌面编辑器常驻，URL/注册表跨重置保留；
         # 旧注册表条目无害——sha1 名、CSS 无引用后无人 fetch）。仅 _unload 保留 stop。
-        payload = plugin._payload()
+        if state.get("italic"):
+            # 恢复默认后仍是零字体：全局斜体作为独立样式保留（_apply_italic_only 内部清常驻错误）
+            payload = await plugin._apply_italic_only()
+        else:
+            _clear_last_error()
+            payload = plugin._payload()
         payload["removed"] = removed
         return payload
 
@@ -592,7 +841,7 @@ class Plugin:
         return normalize_profiles(state.get("regions"))
 
     def _slots_of(self, state):
-        """当前生效槽：custom_slots 权威，缺失则 regions 只读视图（不回写）。"""
+        """当前生效槽：custom_slots 权威，缺失默认零槽（不回写 state）。"""
         return _slots_from_state(state)
 
     async def _reapply_regions(self):
@@ -605,8 +854,10 @@ class Plugin:
         state = read_state()
         # 底座空 + 无任何槽声明 = 真零注入。_apply 对空槽会抛 err.noSlots，
         # 但这里是「用户主动清空/重置」的合法结果，必须走拆卸而不是报错。
-        if not _base_active_of(state) and not _slots_have_fonts(plugin._slots_of(state)):
+        if not _base_active_of(state) and not _slots_have_styles(plugin._slots_of(state)):
             await plugin._teardown_all()
+            if state.get("italic"):
+                return await plugin._apply_italic_only()
             _clear_last_error()
             return plugin._payload()
         return await plugin._apply(state.get("family"))
@@ -657,7 +908,7 @@ class Plugin:
         return await plugin._reapply_regions()
 
     async def reset_region_page(self, page):
-        """清除某页全部区域声明（该页零注入，不影响其他页）。"""
+        """重置本页：清该页区域声明 + 清本页可见槽的字体声明（槽定义保留）。"""
         plugin = _bind(self)
         if page not in REGION_PAGES:
             return {**plugin._payload(), "ok": False, "error": f"未知页面 {page!r}"}
@@ -667,8 +918,9 @@ class Plugin:
             for script in REGION_SCRIPTS:
                 regions[page][region][script] = None
         state["regions"] = regions
+        cleared = _clear_slots_fonts(state, page)
         write_state(state)
-        log(f"页面区域已全部重置 {page}")
+        log(f"页面区域/槽字体已重置 {page}（清槽 {cleared} 个）")
         return await plugin._reapply_regions()
 
     async def clear_base_font(self):
@@ -683,25 +935,28 @@ class Plugin:
         state.pop("family_cjk", None)
         write_state(state)
         log(f"已清空全局字体（原 {had!r}），槽声明现在生效")
-        if not _slots_have_fonts(plugin._slots_of(state)):
-            # 底座和槽都空 = 零注入：走拆卸，不注入任何东西
+        if not _slots_have_styles(plugin._slots_of(state)):
+            # 底座和槽都空 = 零注入：先拆卸；全局斜体开时兜底注入斜体样式
             await plugin._teardown_all()
+            if state.get("italic"):
+                return await plugin._apply_italic_only()
             _clear_last_error()
             return plugin._payload()
         return await plugin._reapply_regions()
 
     async def reset_regions_all(self):
-        """重置所有分区注入：清空四页全部区域声明，全局字体原样保留。
+        """重置所有页面：清空全部区域声明 + 清全部槽字体声明（槽定义保留），全局字体原样保留。
 
-        与 reset_font（全局+分区全清、面板「恢复默认」用）区分开——这里只动 regions。
+        与 reset_font（全局+分区全清、面板「恢复默认」用）区分开——这里只动 regions/custom_slots。
         全局字体非空时重回底座单字体状态；全局也空则零注入。
         """
         plugin = _bind(self)
         state = read_state()
         had = has_declarations(state.get("regions"))
         state.pop("regions", None)
+        cleared = _clear_slots_fonts(state, None)
         write_state(state)
-        log(f"已重置所有分区注入（原有声明: {had}），全局字体保留")
+        log(f"已重置所有页面（原有区域声明: {had}，清槽字体 {cleared} 个），全局字体保留")
         if state.get("family") or (state.get("cjk_split") and state.get("family_cjk")):
             return await plugin._apply(state.get("family"))
         # 底座空：交给 _reapply_regions 判断当前槽是否还有声明（有则注入，无则拆卸）
@@ -748,7 +1003,8 @@ class Plugin:
             "custom_slots_active": isinstance(state.get("custom_slots"), list),
         }
 
-    async def add_slot(self, name=None, page_scope=None, selectors=None, sample=None):
+    async def add_slot(self, name=None, page_scope=None, selectors=None, sample=None,
+                       italic=False):
         """新建 user 槽并返回新 id。D5：无数量上限。"""
         plugin = _bind(self)
         state = read_state()
@@ -765,6 +1021,7 @@ class Plugin:
             "descendants": False,
             "priority": len(slots),
             "script_split": None,
+            "italic": bool(italic),
             "font_latin": None,
             "font_cjk": None,
             "sample": sample if isinstance(sample, str) and sample.strip() else None,
@@ -779,7 +1036,7 @@ class Plugin:
 
     async def update_slot(self, id, name=_UNSET, selectors=_UNSET, page_scope=_UNSET,
                           priority=_UNSET, descendants=_UNSET, script_split=_UNSET,
-                          enabled=_UNSET):
+                          enabled=_UNSET, italic=_UNSET):
         """部分更新；id 不可改。未提供字段保持不变，None 是合法值（script_split 继承）。"""
         plugin = _bind(self)
         state = read_state()
@@ -811,6 +1068,9 @@ class Plugin:
         if enabled is not _UNSET:
             target["enabled"] = bool(enabled)
             changed.append("enabled")
+        if italic is not _UNSET:
+            target["italic"] = bool(italic)
+            changed.append("italic")
         state["custom_slots"] = slots
         write_state(state)
         log(f"更新槽 {id!r}：{', '.join(changed) or '无变化'}")
@@ -831,7 +1091,7 @@ class Plugin:
         return await plugin._reapply_regions()
 
     async def rebuild_builtin(self, id):
-        """一键重建被删的内置槽；id ∈ builtin_body/heading/control，已存在则幂等返回。"""
+        """一键重建被删的内置槽；id 只接受 builtin_body，已存在则幂等返回。"""
         plugin = _bind(self)
         if id not in BUILTIN_SLOT_IDS:
             return {**plugin._payload(), "ok": False, "error": f"未知内置槽 id {id!r}",
@@ -857,8 +1117,7 @@ class Plugin:
             template = next((s for s in (source or []) if s.get("id") == id), None)
         base = copy.deepcopy(template) if isinstance(template, dict) else {}
         base.setdefault("id", id)
-        base.setdefault("name", {"builtin_body": "整页字体", "builtin_heading": "标题",
-                                 "builtin_control": "按钮控件"}.get(id, id))
+        base.setdefault("name", {"builtin_body": "整页字体"}.get(id, id))
         base.setdefault("enabled", True)
         base.setdefault("builtin", True)
         base.setdefault("origin", "preset")
@@ -867,6 +1126,7 @@ class Plugin:
         base.setdefault("descendants", False)
         base.setdefault("priority", 0)
         base.setdefault("script_split", None)
+        base.setdefault("italic", False)
         base.setdefault("font_latin", None)
         base.setdefault("font_cjk", None)
         return base
@@ -1055,6 +1315,168 @@ class Plugin:
             return {**plugin._payload(), "ok": False, "error": "当前没有选择字体", "error_key": "err.noSelection"}
         return await plugin._apply(plugin._family)
 
+    # ---- 配置导出 / 导入（备份恢复）----
+
+    async def export_config(self):
+        """导出用户配置：只带用户字段，不带 token/uid/注入时间/_v 等机器字段。
+
+        返回值带 app/version 供导入端校验来源；纯读，不写盘、不触发注入。
+        """
+        plugin = _bind(self)
+        return {
+            "ok": True,
+            "config": _export_config_fields(read_state()),
+            "app": CONFIG_APP_NAME,
+            "version": CONFIG_APP_VERSION,
+            # 带完整 payload：面板 call()/编辑器 post() 成功路径会用响应刷新状态，
+            # 缺字段会让 UI 误显示「未选择字体」，故与既有写 RPC 同构。
+            **plugin._payload(),
+        }
+
+    async def import_config(self, config=None):
+        """导入用户配置：校验来源与字段 → 备份当前 state → 替换用户字段 → 重新注入。
+
+        机器字段（token/uid/inject_at/heal_at/_v）保持本机原值不动；
+        非法输入（来源不符 / list 字段类型错 / 非 JSON 对象）直接拒绝且不写盘。
+        返回 RPC payload，额外带 backup（备份文件绝对路径，未备份为 None）。
+        """
+        plugin = _bind(self)
+        if not isinstance(config, dict):
+            return {**plugin._payload(), "ok": False, "error": "配置文件必须是包含 app/config 的对象"}
+        if config.get("app") != CONFIG_APP_NAME:
+            return {**plugin._payload(), "ok": False, "error": "不是 DeckyFontPicker 配置文件"}
+        try:
+            normalized = _normalize_config_fields(config.get("config"))
+        except ValueError as exc:
+            return {**plugin._payload(), "ok": False, "error": str(exc)}
+        backup = _backup_state_file()
+        state = read_state()
+        write_state(_merge_config_fields(state, normalized))
+        log(f"导入配置成功：字段 {sorted(normalized)}，备份 {backup or '(无原文件)'}")
+        # 按新 state 统一重注入：有底座 / 有槽字体走 _apply，二者皆空则走拆卸
+        result = await plugin._reapply_regions()
+        return {**result, "backup": backup}
+
+    # ---- DeckThemes 翻译表：自动重应用 / 来源切换 ----
+
+    def _on_translations_changed(self, channel=None):
+        """deckthemes 工作线程回调（后台拉到内容有变化的新表）。
+
+        只做线程桥调度：真正重应用回到插件事件循环执行，不阻塞拉表线程。
+        """
+        plugin = _bind(self)
+        loop = plugin._loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(
+                plugin._auto_reapply_translations(channel), loop)
+        except Exception as exc:
+            log(f"[DeckThemes] 自动重应用调度失败：{exc}")
+
+    async def _auto_reapply_translations(self, channel=None):
+        plugin = _bind(self)
+        state = read_state()
+        # 当前没有任何字体声明（没选字体、没槽字体、也没开斜体）：无需重注入
+        if (not _base_active_of(state)
+                and not _slots_have_styles(plugin._slots_of(state))
+                and not state.get("italic")):
+            log(f"[DeckThemes] 翻译表已更新（{channel or '?'}），当前无字体声明，跳过重应用")
+            return
+        # 撞上正在进行的 _apply 时，_apply 的并发兜底会跳过本次；先等它收尾再重应用
+        for _ in range(20):
+            lock = plugin._apply_lock
+            if lock is None or not lock.locked():
+                break
+            await asyncio.sleep(0.5)
+        try:
+            result = await plugin._reapply_regions()
+            log(f"[DeckThemes] 翻译表已更新（{channel or '?'}），已自动重新应用槽 CSS"
+                f"（ok={result.get('ok')}）")
+        except Exception as exc:
+            log(f"[DeckThemes] 自动重新应用槽 CSS 失败：{exc}")
+
+    async def refresh_translations(self):
+        """手动强制刷新 DeckThemes class 翻译表（编辑器「更新 UI 映射」按钮）。
+
+        绕过 5 分钟退避，同步等 API（最多约 8s）；成功后按新表重生成槽 CSS。
+        Steam 更新后 DeckThemes 表追上新 class 时，用它把旧 selector 立刻翻成新 class。
+        """
+        plugin = _bind(self)
+        before = deckthemes.get_status()
+        # 放线程里等网络，别阻塞插件事件循环
+        after = await asyncio.to_thread(deckthemes.refresh_now_status)
+        if after.get("last_error") or after.get("last_ok_at", 0.0) <= before.get("last_ok_at", 0.0):
+            return {**plugin._payload(), "ok": False,
+                    "error": "更新 UI 映射失败：" + str(after.get("last_error") or "未拿到新表"),
+                    "translations": after}
+        result = await plugin._reapply_regions()
+        changed = (after.get("aliases") != before.get("aliases")
+                   or after.get("components") != before.get("components"))
+        log(f"[DeckThemes] 手动刷新成功：{after.get('aliases')} 条别名 / "
+            f"{after.get('components')} 个组件（内容变化={changed}）")
+        return {**result, "ok": True, "translations": after, "changed": changed}
+
+    async def config_export_dir(self):
+        """返回配置导出目录（同时作为 QAM 导入文件选择器的起始目录）。
+
+        返回完整 payload，供面板 call() 安全刷新状态；dir 为绝对路径字符串。
+        """
+        plugin = _bind(self)
+        return {**plugin._payload(), "ok": True, "dir": _config_export_dir()}
+
+    async def export_config_file(self):
+        """导出用户配置到 JSON 文件（QAM 面板用，免剪贴板/粘贴）。
+
+        落盘到 ~/Downloads（不存在或不可写则退回 ~），文件名
+        DeckyFontPicker-config-<YYYYmmdd-HHMMSS>.json；同秒重名追加 -2/-3。
+        文件内容为 {app, version, config} 包装，与 import_config 的 app 校验对应。
+        返回额外带 path（写入的绝对路径）。
+        """
+        plugin = _bind(self)
+        config = _export_config_fields(read_state())
+        doc = {"app": CONFIG_APP_NAME, "version": CONFIG_APP_VERSION, "config": config}
+        base_dir = _config_export_dir()
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        path = os.path.join(base_dir, f"DeckyFontPicker-config-{stamp}.json")
+        index = 2
+        while os.path.exists(path):
+            path = os.path.join(base_dir, f"DeckyFontPicker-config-{stamp}-{index}.json")
+            index += 1
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, ensure_ascii=False, indent=2)
+        except OSError as exc:
+            return {**plugin._payload(), "ok": False, "error": f"写入配置文件失败：{exc}"}
+        log(f"导出配置到文件：{path}")
+        return {**plugin._payload(), "ok": True, "path": path,
+                "app": CONFIG_APP_NAME, "version": CONFIG_APP_VERSION}
+
+    async def import_config_file(self, path=None):
+        """从 JSON 文件导入用户配置（QAM 面板用）：读文件后复用 import_config。
+
+        路径来自面板 openFilePicker；校验存在 / 普通文件 / 大小上限（1MB）/
+        合法 JSON 后交给 import_config 做 app 与字段校验、备份、写盘、重注入。
+        失败不写盘不备份。返回额外带 path（读取的文件路径）。
+        """
+        plugin = _bind(self)
+        if not isinstance(path, str) or not path.strip():
+            return {**plugin._payload(), "ok": False, "error": "缺少配置文件路径"}
+        real = os.path.realpath(os.path.expanduser(path))
+        if not os.path.isfile(real):
+            return {**plugin._payload(), "ok": False, "error": "配置文件不存在"}
+        try:
+            if os.path.getsize(real) > 1024 * 1024:
+                return {**plugin._payload(), "ok": False, "error": "配置文件过大"}
+            with open(real, "r", encoding="utf-8-sig") as fh:
+                obj = json.load(fh)
+        except (OSError, ValueError) as exc:
+            return {**plugin._payload(), "ok": False, "error": f"读取配置文件失败：{exc}"}
+        result = await plugin.import_config(config=obj)
+        if result.get("ok") is False or result.get("error"):
+            return result
+        return {**result, "path": real}
+
     async def refresh_desktop_config(self):
         """刷新桌面编辑器地址（面板「刷新链接」自救入口）：
         ① 重掷 token 并落盘——旧收藏/已打开地址立即 403（引导回面板复制新地址）；
@@ -1148,6 +1570,8 @@ class Plugin:
             self._css_pages = detail.get("css_pages") or {}
             self._family = family
             self._detail = detail
+            # 有字体时兜底标志必须清掉（即便上一次注入的是零字体斜体兜底）
+            self._italic_only = False
             state = read_state()
             state["mode"] = MODE_EXTRACT
             write_state(state)
@@ -1160,6 +1584,48 @@ class Plugin:
             self._dyn_task = asyncio.create_task(self._inject_dynamic_all())
             log(f"[耗时] 应用字体 {family!r} 合计（不含动态 uid 注入）: {_elapsed_ms(t_all)} ms")
             # 成功即在 _mark_inject 之后清常驻错误，避免被回写覆盖
+            _clear_last_error()
+            return self._payload()
+
+    async def _apply_italic_only(self):
+        """零字体斜体兜底注入：没有字体可注入时，全局斜体作为独立全局样式生效。
+
+        复用 _apply 的注入序列，但不走 _prepare（没有字体可准备）、不依赖字体服务。
+        """
+        state = read_state()
+        if not state.get("italic"):
+            # 关态被调用：拆除可能残留的兜底样式，彻底回到零注入
+            await self._teardown_all()
+            self._italic_only = False
+            return self._payload()
+
+        # 与 _apply 同款并发兜底：重复触发直接返回当前面板状态，不排队
+        if self._apply_lock is not None and self._apply_lock.locked():
+            log("斜体兜底注入已在进行中：跳过本次重复触发，返回当前面板状态")
+            return self._payload()
+
+        t_all = time.monotonic()
+        async with self._apply_mutex():
+            async with self._window_mutex():
+                await self._stop_window()
+            await self._remove_all()
+            self._css = italic_only_css(state)
+            self._css_pages = {}
+            self._family = None
+            self._detail = {}
+            self._italic_only = True
+            state["mode"] = MODE_EXTRACT
+            write_state(state)
+            log("零字体斜体兜底注入：无字体可注入，按全局规则注入 font-style: italic")
+
+            injected = await self._inject_main()
+            self._mark_inject(bool(injected))
+            await self._cancel_dyn()
+            self._dead_tabs.clear()
+            self._dyn_task = asyncio.create_task(self._inject_dynamic_all())
+            # toast watcher 幂等：启动链路上已有调用点时不会重复起任务
+            self._start_toast_watcher()
+            log(f"[耗时] 零字体斜体兜底注入合计（不含动态 uid 注入）: {_elapsed_ms(t_all)} ms")
             _clear_last_error()
             return self._payload()
 
@@ -1226,13 +1692,21 @@ class Plugin:
         notes = []
         paths = []
         strip = {"done": False, "fallback": False}
-        for page in REGION_PAGES:
+        for page in SLOT_PAGE_SCOPES:
             page_slots = _slots_for_page(slots, page)
+            if page in ("shell", "unknown"):
+                # 壳层/未确认槽只含显式写了对应 page_scope 的槽；全页 [] 槽仍按原四页路径走，
+                # 避免把这些槽的规则重复拼进 merged CSS 再并到每一页
+                page_slots = [s for s in page_slots if s.get("page_scope")]
             try:
                 prepared, page_paths, page_strip = prepare_slot_faces(
-                    page_slots, families, self._server, split_on)
-                css, info = build_region_css(page, prepared, page_slots,
-                                             split=split_on, synth_none=synth_none)
+                    page_slots, families, self._server, split_on, synth_none=synth_none)
+                css, info = build_region_css(
+                    page, prepared, page_slots, split=split_on,
+                    synth_none=synth_none,
+                    # 全局斜体只放进四页正式 CSS；shell/unknown 的产物会并入四页，
+                    # 在那边重复输出只会制造重复全局规则
+                    italic_on=bool(state.get("italic", False)) and page in REGION_PAGES)
             except Exception as exc:
                 # 单页准备失败：该页按零注入处理，其余页不受影响
                 log(f"槽模式 {page} 页准备失败（该页零注入）: {exc}")
@@ -1243,9 +1717,20 @@ class Plugin:
             strip["done"] = strip["done"] or page_strip["done"]
             strip["fallback"] = strip["fallback"] or page_strip["fallback"]
             notes.extend(f"[{page}] {n}" for n in (info.get("notes") or []))
+        # 壳层（顶栏/底栏常驻 UI）与未确认（位置未知）槽的 CSS 并入每个 tab 页，放在页面自身规则之前
+        shell_css = css_pages.pop("shell", "") or ""
+        unknown_css = css_pages.pop("unknown", "") or ""
+        merged_css = shell_css + unknown_css
+        if merged_css:
+            for page in REGION_PAGES:
+                css_pages[page] = merged_css + (css_pages.get(page) or "")
         inuse = [p for p in paths if _is_cache_file(p)]
         if inuse:
             _prune_font_cache(inuse)
+        if shell_css:
+            log(f"槽模式 shell 页（壳层，并入所有页）：{len(shell_css)} 字节 CSS")
+        if unknown_css:
+            log(f"槽模式 unknown 页（未确认，并入所有页）：{len(unknown_css)} 字节 CSS")
         for page in REGION_PAGES:
             if css_pages[page]:
                 log(f"槽模式 {page} 页：{len(css_pages[page])} 字节 CSS")
@@ -1282,6 +1767,7 @@ class Plugin:
         split_on = bool(state.get("cjk_split"))
         # synth_weight_none 已独立于 cjk_split，无论主开关是否开启都读取（缺省=开）
         synth_none = bool(state.get("synth_weight_none", True))
+        italic_on = bool(state.get("italic", False))
         families = _family_map()
         entry_cjk = None
         if family_cjk is None:
@@ -1295,12 +1781,13 @@ class Plugin:
         # 底座非空 = 压制一切；底座为空 + 有生效槽声明 = 分区路径
         base_active = bool(family) or bool(split_on and entry_cjk is not None)
         slots = self._slots_of(state)
-        if not base_active and _slots_have_fonts(slots):
+        if not base_active and _slots_have_styles(slots):
             log("底座为空且有生效槽声明：走分区模式（四页各一份 CSS）")
             return self._prepare_regions(state, slots, synth_none)
         if not family:
             if split_on and entry_cjk is not None:
-                return self._prepare_cjk_only(family_cjk, entry_cjk, synth_none)
+                return self._prepare_cjk_only(family_cjk, entry_cjk, synth_none,
+                                              italic_on=italic_on)
             raise _KeyedError("err.noSlots", message="没有选择西文字体，中日韩槽也为空")
         entry = families.get(family)
         if entry is None:
@@ -1311,10 +1798,10 @@ class Plugin:
         return self._prepare_extract(
             family, entry, chain,
             split_on=split_on, family_cjk=family_cjk, entry_cjk=entry_cjk,
-            synth_none=synth_none,
+            synth_none=synth_none, italic_on=italic_on,
         )
 
-    def _prepare_cjk_only(self, family_cjk, entry_cjk, synth_none):
+    def _prepare_cjk_only(self, family_cjk, entry_cjk, synth_none, italic_on=False):
         """只有中日韩槽、西文槽为空：中日韩字体单独作为主字体注入（不剔字、不回填）。
 
         字体栈 = [中日韩内部族, Motiva Sans, system-ui, sans-serif]。Motiva Sans 保留
@@ -1341,10 +1828,25 @@ class Plugin:
                 "bytes": os.path.getsize(path),
                 "stripped": False,
             }
-        inuse = [p for p in paths if _is_cache_file(p)]
+        italic_faces = []
+        italic_paths = []
+        if italic_on:
+            normal_weights = {w for w, face in zip((400, 500, 700), (reg, med, bold))
+                              if face is not None}
+            guarded = guard_italic_faces(
+                normal_weights, _pick_italic_faces(entry_cjk, prefer_zh=True), synth_none)
+            if guarded:
+                _require_fonttools_if_needed(list(guarded.values()))
+                for weight in sorted(guarded):
+                    path, mime = _ensure_font_file(guarded[weight])
+                    url = self._server.register(path, mime)
+                    italic_faces.append((url, mime, weight))
+                    italic_paths.append(path)
+        inuse = [p for p in paths + italic_paths if _is_cache_file(p)]
         _prune_font_cache(inuse)
         chain = [STEAM_UI_FONT, "system-ui", "sans-serif"]
-        css = self._build_css([], faces, [], chain, synth_none)
+        css = self._build_css([], faces, [], chain, synth_none,
+                              italic_on=italic_on, italic_faces=italic_faces)
         log(f"西文槽为空：仅注入中日韩槽字体 {family_cjk!r}（{len(faces)} 条字重声明）")
         return {
             "css": css,
@@ -1362,7 +1864,7 @@ class Plugin:
         }
 
     def _prepare_extract(self, family, entry, chain, split_on=False, family_cjk=None,
-                         entry_cjk=None, synth_none=False):
+                         entry_cjk=None, synth_none=False, italic_on=False):
         """抽取 face 并生成 CSS。
 
         - 主开关关：单槽 1.4.2 路径（zh 优先选面、不剔字、不注册 medium、
@@ -1417,10 +1919,30 @@ class Plugin:
         strip_done = reg_stripped or med_stripped or bold_stripped
         strip_failed = reg_failed or med_failed or bold_failed
 
+        # 全局斜体（西文主槽）：按守卫结果抽取 italic 面，走 _ensure_font_file，
+        # 产物路径加入运行时 inuse；关着时零额外抽取。
+        latin_italic_faces = []
+        latin_italic_paths = ()
+        if italic_on:
+            normal_weights = {w for w, face in
+                              ((400, regular), (500, medium_used), (700, bold))
+                              if face is not None}
+            guarded = guard_italic_faces(
+                normal_weights, _pick_italic_faces(entry, prefer_zh=not split_on), synth_none)
+            if guarded:
+                _require_fonttools_if_needed(list(guarded.values()))
+                for weight in sorted(guarded):
+                    path, mime = _ensure_font_file(guarded[weight])
+                    url = self._server.register(path, mime)
+                    latin_italic_faces.append((url, mime, weight))
+                    latin_italic_paths += (path,)
+
         # CJK 槽：不做子集化，保持 1.4.2 的选面（zh 优先）与抽取流程
         cjk_detail = None
         cjk_faces = []
         cjk_paths = ()
+        cjk_italic_faces = []
+        cjk_italic_paths = ()
         if split_on and entry_cjk is not None:
             cjk_reg, cjk_med, cjk_bold = _pick_faces(entry_cjk, prefer_zh=True)
             _require_fonttools_if_needed([cjk_reg, cjk_med, cjk_bold])
@@ -1441,6 +1963,20 @@ class Plugin:
                 "bold": face_info(cjk_bold, cb_path, cb_mime) if cjk_bold is not None else None,
             }
             cjk_paths = (cr_path, cm_path, cb_path)
+            if italic_on:
+                cjk_normal_weights = {
+                    w for w, face in zip((400, 500, 700), (cjk_reg, cjk_med, cjk_bold))
+                    if face is not None}
+                cjk_guarded = guard_italic_faces(
+                    cjk_normal_weights, _pick_italic_faces(entry_cjk, prefer_zh=True),
+                    synth_none)
+                if cjk_guarded:
+                    _require_fonttools_if_needed(list(cjk_guarded.values()))
+                    for weight in sorted(cjk_guarded):
+                        path, mime = _ensure_font_file(cjk_guarded[weight])
+                        url = self._server.register(path, mime)
+                        cjk_italic_faces.append((url, mime, weight))
+                        cjk_italic_paths += (path,)
 
         # 兜底补丁（完整版 @font-face 化）：西文槽发生了剔字且 CJK 槽为空时，
         # 把西文字体的完整版 face 注册为内部族 INTERNAL_FAMILY_FULL，写进栈的
@@ -1473,10 +2009,18 @@ class Plugin:
         # 键名推导与预测共用 _pick_faces/_cache_key,一致性由 _tests_v1420 测试守护。
         # 新抽取写入后清理一次：正在用的这些文件受保护（含 Full 回填件），其余按
         # 最近使用只留 9 个
-        inuse = [p for p in (reg_path, medium_path, bold_path) + cjk_paths + full_paths if _is_cache_file(p)]
+        inuse = [p for p in ((reg_path, medium_path, bold_path) + latin_italic_paths
+                             + cjk_paths + cjk_italic_paths + full_paths)
+                 if _is_cache_file(p)]
         _prune_font_cache(inuse)
 
-        css = self._build_css(latin_faces, cjk_faces, full_faces, chain, synth_none)
+        italic_faces_arg = {}
+        if latin_italic_faces:
+            italic_faces_arg[INTERNAL_FAMILY] = latin_italic_faces
+        if cjk_italic_faces:
+            italic_faces_arg[INTERNAL_FAMILY_CJK] = cjk_italic_faces
+        css = self._build_css(latin_faces, cjk_faces, full_faces, chain, synth_none,
+                              italic_on=italic_on, italic_faces=italic_faces_arg)
         return {
             "css": css,
             "regular": face_info(regular, reg_path, reg_mime, reg_stripped),
@@ -1502,7 +2046,8 @@ class Plugin:
         }
 
     @staticmethod
-    def _build_css(latin_faces, cjk_faces, full_faces, chain, synth_none=False):
+    def _build_css(latin_faces, cjk_faces, full_faces, chain, synth_none=False,
+                   italic_on=False, italic_faces=()):
         """生成注入 CSS（唯一入口）。
 
         内部族方案：西文槽 @font-face 挂 INTERNAL_FAMILY，CJK 槽挂 INTERNAL_FAMILY_CJK；
@@ -1512,6 +2057,11 @@ class Plugin:
         开关拼好（分槽开时含 "Motiva Sans" —— Steam 自带字体，PUA 图标字形在它里面，
         Steam 改名时这里与 _fallback_families 要跟着调整）。
         族名必须与模块级常量一致，漏一处会出现「payload 说 A、CSS 里叫 B」。
+
+        italic_on / italic_faces：全局斜体开关打开时，italic_faces 以 font-style:italic
+        注册到对应内部族，并在全局规则追加 font-style: italic !important。
+        italic_faces 接受 [(url, mime, weight)]（配主活动族）或
+        {内部族名: [(url, mime, weight)]}（西文/CJK 槽各自对应族）。
         """
         # mime→format 映射唯一来源（后端）。前端 dist/index.js 的 FP_PREVIEW_MIME_FORMAT
         # 与此对应：新增格式时两处同改。
@@ -1522,15 +2072,37 @@ class Plugin:
             "font/ttf": "truetype",
         }
 
-        def face_rule(internal, url, mime, weight):
+        def face_rule(internal, url, mime, weight, style="normal"):
             return (
-                f"@font-face{{font-family:\"{internal}\";font-style:normal;font-weight:{weight};"
+                f"@font-face{{font-family:\"{internal}\";font-style:{style};font-weight:{weight};"
                 f"font-display:swap;src:url(\"{url}\") format(\"{fmt_of.get(mime, 'truetype')}\");}}"
             )
 
-        lines = [face_rule(INTERNAL_FAMILY, url, mime, weight) for url, mime, weight in latin_faces]
-        lines.extend(face_rule(INTERNAL_FAMILY_CJK, url, mime, weight) for url, mime, weight in cjk_faces)
-        lines.extend(face_rule(INTERNAL_FAMILY_FULL, url, mime, weight) for url, mime, weight in full_faces)
+        def italic_entries(family):
+            if not italic_on:
+                return []
+            if isinstance(italic_faces, dict):
+                entries = italic_faces.get(family)
+            else:
+                # 扁平列表：挂到当前主活动族（有西文用西文，否则 CJK/Full）
+                primary = (INTERNAL_FAMILY if latin_faces else
+                           INTERNAL_FAMILY_CJK if cjk_faces else INTERNAL_FAMILY_FULL)
+                entries = italic_faces if family == primary else None
+            return list(entries) if entries else []
+
+        lines = []
+        lines.extend(face_rule(INTERNAL_FAMILY, url, mime, weight)
+                     for url, mime, weight in latin_faces)
+        lines.extend(face_rule(INTERNAL_FAMILY, url, mime, weight, style="italic")
+                     for url, mime, weight in italic_entries(INTERNAL_FAMILY))
+        lines.extend(face_rule(INTERNAL_FAMILY_CJK, url, mime, weight)
+                     for url, mime, weight in cjk_faces)
+        lines.extend(face_rule(INTERNAL_FAMILY_CJK, url, mime, weight, style="italic")
+                     for url, mime, weight in italic_entries(INTERNAL_FAMILY_CJK))
+        lines.extend(face_rule(INTERNAL_FAMILY_FULL, url, mime, weight)
+                     for url, mime, weight in full_faces)
+        lines.extend(face_rule(INTERNAL_FAMILY_FULL, url, mime, weight, style="italic")
+                     for url, mime, weight in italic_entries(INTERNAL_FAMILY_FULL))
         stack = []
         if latin_faces:
             stack.append(f'"{INTERNAL_FAMILY}"')
@@ -1550,8 +2122,13 @@ class Plugin:
             # 禁用假加粗（已独立于分槽主开关，无条件生效）：
             # 只关字重合成，不碰斜体合成（font-synthesis-style 一律不动）
             rule += " font-synthesis-weight: none !important;"
+        if italic_on:
+            rule += " font-style: italic !important;"
         rule += " }"
         lines.append(rule)
+        if italic_on:
+            # 斜体合成墨迹右缘会越出贴边裁剪容器；只在该路径开启斜体时追加补偿规则
+            lines.extend(italic_clip_css())
         return "\n".join(lines)
 
     async def _inject_main(self, source="user"):
@@ -1960,6 +2537,8 @@ class Plugin:
             "family": self._family,
             "family_cjk": state.get("family_cjk"),
             "has_css": bool(self._css) or any(self._css_pages.values()),
+            # 未注入时编辑器样张实际使用的系统 UI 字体族名（fontconfig 解析，60s 缓存）
+            "effective_font": effective_ui_font(),
             "targets": targets,
             "server": {"running": self._server.running, "port": self._server.port},
             # 桌面编辑器（D8）：本机编辑器地址（面板展示 + 点击复制，仅 127.0.0.1）。
@@ -1974,6 +2553,7 @@ class Plugin:
             "cjk": self._detail.get("cjk"),
             "cjk_split": bool(state.get("cjk_split")),
             "synth_weight_none": bool(state.get("synth_weight_none", True)),
+            "italic": bool(state.get("italic", False)),
             "preview": bool(_preview_level_of(state) != 0),
             "preview_level": _preview_level_of(state),
             "expand_level": _expand_level_of(state),

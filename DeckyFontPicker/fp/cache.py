@@ -12,7 +12,7 @@ LATIN_STRIP_RANGES_BASE, MIME_BY_EXT,
 from .util import (_cache_key, _elapsed_ms, _helper, _human_size, _run, _system_python,
                    _touch, log)
 from .fonts import (_face_score, _family_map, _family_variant, _parse_charset, _pick_faces,
-                    _strip_variant)
+                    _pick_italic_faces, _strip_variant, guard_italic_faces)
 from .state import _face_cache_mb_of, _preview_cache_mb_of, read_state
 
 
@@ -521,6 +521,46 @@ def _prepare_preview_faces(family):
     return out or None
 
 
+def _prepare_preview_italic_faces(family):
+    """预览卡真实斜体面：按注入同款守卫选面并抽极小子集，返回 [(css_weight, (path, mime)), ...]。
+
+    与注入口径一致：先 `_pick_italic_faces` 取 400/500/700 斜体面，再用
+    `guard_italic_faces`（synth_weight_none 缺省开）决定是否注册真斜体；
+    无斜体面或缺面回退时返回 []，前端只加 font-style:italic 由浏览器合成 14°。
+    """
+    entry = _family_map().get(family)
+    if entry is None:
+        return []
+    italic_map = _pick_italic_faces(entry, prefer_zh=True)
+    if not italic_map:
+        return []
+    synth_none = bool(read_state().get("synth_weight_none", True))
+    reg, med, bold = _pick_faces(entry, prefer_zh=True)
+    normal_weights = {w for w, face in zip((400, 500, 700), (reg, med, bold)) if face is not None}
+    guarded = guard_italic_faces(normal_weights, italic_map, synth_none)
+    if not guarded:
+        return []
+    variant = _family_variant(family, entry)
+    out = []
+    seen = set()
+    for weight in sorted(guarded):
+        face = guarded[weight]
+        ident = (face["file"], face["index"])
+        if ident in seen:
+            continue
+        seen.add(ident)
+        if not _face_has_sample_glyphs(face, family):
+            log(f"预览斜体 {family!r} 字重 {weight} 面不含样张字符，跳过")
+            continue
+        try:
+            pair = _subset_preview_face(face, family, variant)
+        except Exception as exc:
+            log(f"预览斜体子集失败（{os.path.basename(face['file'])}#{face['index']}）: {exc}，跳过该字重")
+            continue
+        out.append((weight, pair))
+    return out
+
+
 def _prepare_preview_face(family):
     """兼容旧调用：返回 (regular, bold) 两个 pair；bold 取 ≥600 中最接近 700 的真面。"""
     faces = _prepare_preview_faces(family)
@@ -554,10 +594,14 @@ def cache_files_for_state(state, families):
         return (os.path.join(CACHE_DIR, f"{key}.ttf"), os.path.join(CACHE_DIR, f"{key}.woff2"))
 
     split_on = bool(state.get("cjk_split"))
+    synth_none = bool(state.get("synth_weight_none", True))
+    italic_on = bool(state.get("italic", False))
     family = state.get("family")
     if family and family in families:
-        reg, med, bold = _pick_faces(families[family], prefer_zh=not split_on)
-        for face in (reg, med if split_on else None, bold):
+        entry = families[family]
+        reg, med, bold = _pick_faces(entry, prefer_zh=not split_on)
+        registered = (reg, med if split_on else None, bold)
+        for face in registered:
             if face is None:
                 continue
             names.extend(full_names(face))
@@ -566,12 +610,29 @@ def cache_files_for_state(state, families):
                 key = _cache_key(face)
                 names.append(os.path.join(CACHE_DIR, f"{key}{variant}.ttf"))
                 names.append(os.path.join(CACHE_DIR, f"{key}{variant}.woff2"))
+        if italic_on:
+            normal_weights = {w for w, face in zip((400, 500, 700), registered)
+                              if face is not None}
+            guarded = guard_italic_faces(
+                normal_weights, _pick_italic_faces(entry, prefer_zh=not split_on),
+                synth_none)
+            for face in guarded.values():
+                names.extend(full_names(face))
     if split_on:
         cjk_family = state.get("family_cjk")
         if cjk_family and cjk_family in families:
-            reg, med, bold = _pick_faces(families[cjk_family], prefer_zh=True)
-            for face in (reg, med, bold):
+            entry = families[cjk_family]
+            reg, med, bold = _pick_faces(entry, prefer_zh=True)
+            picked = (reg, med, bold)
+            for face in picked:
                 if face is not None:
+                    names.extend(full_names(face))
+            if italic_on:
+                normal_weights = {w for w, face in zip((400, 500, 700), picked)
+                                  if face is not None}
+                guarded = guard_italic_faces(
+                    normal_weights, _pick_italic_faces(entry, prefer_zh=True), synth_none)
+                for face in guarded.values():
                     names.extend(full_names(face))
     return names
 
