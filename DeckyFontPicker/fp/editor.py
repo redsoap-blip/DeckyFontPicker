@@ -3151,13 +3151,16 @@ _EDITOR_HTML = r"""<!doctype html>
     var level = data.inject_level;
     var ok = level === "done" || level === "healed";
     var failed = level === "failed";
+    var regionErrors = Array.isArray(data.region_errors) ? data.region_errors : [];
+    var regionFailed = regionErrors.length > 0;
     // 分区（自定义槽）CSS 已生效且未被全局底座字体压制
     var slotActive = !!(data.region_mode && !data.base_active);
-    el("stripDot").setAttribute("data-state", failed ? "failed" : ((slotActive || ok) ? "ok" : "idle"));
+    el("stripDot").setAttribute("data-state", (failed || regionFailed) ? "failed" : ((slotActive || ok) ? "ok" : "idle"));
+    el("stripState").title = regionFailed ? regionErrors.join("\n") : "";
     if (slotActive) {
-      el("stripState").textContent = failed ? "分区注入生效中（应用失败）" : "分区注入生效中";
+      el("stripState").textContent = regionFailed ? "分区注入部分失败" : (failed ? "分区注入生效中（应用失败）" : "分区注入生效中");
     } else {
-      el("stripState").textContent = failed ? "应用失败" : (ok ? "已应用" : "尚未应用");
+      el("stripState").textContent = regionFailed ? "部分页面应用失败" : (failed ? "应用失败" : (ok ? "已应用" : "尚未应用"));
     }
   }
 

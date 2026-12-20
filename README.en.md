@@ -8,7 +8,11 @@
 
 A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that applies any font already installed on your Steam Deck to the Steam Big Screen UI — Home, MainMenu, the Quick Access Menu, and notification toasts such as friend-online popups. It never writes to `~/homebrew/themes` and does not need CSS Loader: styles go in through Decky's own `inject_css_into_tab` and are removed again when you restore the default.
 
-**Current version: 2.3.5.** Two packages are available: `DeckyFontPicker-2.3.5.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-2.3.5-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
+**Current version: 2.3.6.** Two packages are available: `DeckyFontPicker-2.3.6.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-2.3.6-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
+
+### What's new in 2.3.6
+
+- **Region injection failure notice**: when preparing one page fails, other pages continue to be processed, and both the Decky panel and desktop editor clearly report the affected page and reason.
 
 ### What's new in 2.3.5
 
@@ -26,8 +30,8 @@ A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that 
 
    | Package | Best for | Dependency |
    | --- | --- | --- |
-   | `DeckyFontPicker-2.3.5.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
-   | `DeckyFontPicker-2.3.5-lite.zip` | Small archive (~230 KB), self-managed deps | system Python with `fontTools` importable |
+   | `DeckyFontPicker-2.3.6.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
+   | `DeckyFontPicker-2.3.6-lite.zip` | Small archive (~230 KB), self-managed deps | system Python with `fontTools` importable |
 
    Lite users install the dependency first (pick one):
 

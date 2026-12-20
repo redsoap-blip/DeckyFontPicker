@@ -3278,11 +3278,21 @@
                 )
             )
             : null;
+        var regionErrors = state && Array.isArray(state.region_errors) ? state.region_errors : [];
+        var regionErrorNotice = regionErrors.length
+            ? h(deckyFrontendLib.PanelSection, { key: "fp-region-errors" },
+                h(deckyFrontendLib.PanelSectionRow, null,
+                    h("div", {
+                        style: { color: "#ffb347", fontSize: "12px", lineHeight: "1.5", whiteSpace: "normal", overflowWrap: "anywhere" },
+                    }, "部分页面字体应用失败：" + regionErrors.join("；"))
+                )
+            )
+            : null;
 
         return h("div", { ref: function (el) { rootRef.current = el; } },
             h("style", { key: "fp-focus-css" }, focusCss),
             h("style", { key: "fp-preview-font-css", ref: previewStyleRef }),
-            slotNotice, currentSection, pickerSection, categorySections, actionSection, advancedSection, desktopSection,
+            slotNotice, regionErrorNotice, currentSection, pickerSection, categorySections, actionSection, advancedSection, desktopSection,
             confirmMenu());
     }
 

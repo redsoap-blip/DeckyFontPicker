@@ -8,7 +8,11 @@
 
 一个 [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) 插件：把 Steam Deck 上已经装好的任意字体应用到 Steam 大屏界面——主页、MainMenu、快捷访问菜单，以及好友上线这类通知弹窗。它不写 `~/homebrew/themes`，也不依赖 CSS Loader，样式由 Decky 自己的 `inject_css_into_tab` 注入，恢复默认时再拆掉。
 
-**当前版本：2.3.5。** 提供两个安装包：`DeckyFontPicker-2.3.5.zip`（完整版，内置 `fontTools` 4.68.0）与 `DeckyFontPicker-2.3.5-lite.zip`（轻量版，不含 `fontTools`，需系统安装）。两版功能一致、四语言面板跟随 Steam 界面语言；单文件字体零依赖，集合字体抽取与「按语言注入」剔字才需要 `fontTools`。
+**当前版本：2.3.6。** 提供两个安装包：`DeckyFontPicker-2.3.6.zip`（完整版，内置 `fontTools` 4.68.0）与 `DeckyFontPicker-2.3.6-lite.zip`（轻量版，不含 `fontTools`，需系统安装）。两版功能一致、四语言面板跟随 Steam 界面语言；单文件字体零依赖，集合字体抽取与「按语言注入」剔字才需要 `fontTools`。
+
+### 2.3.6 更新说明
+
+- **分区注入失败提示**：某个页面准备失败时，继续处理其他页面，并在 Decky 面板和桌面编辑器中明确提示部分页面失败及原因。
 
 ### 2.3.5 更新说明
 
@@ -26,8 +30,8 @@
 
    | 包 | 适合 | 依赖 |
    | --- | --- | --- |
-   | `DeckyFontPicker-2.3.5.zip` | 开箱即用，不想管依赖 | 内置 `fontTools` 4.68.0 |
-   | `DeckyFontPicker-2.3.5-lite.zip` | 包体小（约 230 KB），愿意自装依赖 | 系统 Python 能 `import fontTools` |
+   | `DeckyFontPicker-2.3.6.zip` | 开箱即用，不想管依赖 | 内置 `fontTools` 4.68.0 |
+   | `DeckyFontPicker-2.3.6-lite.zip` | 包体小（约 230 KB），愿意自装依赖 | 系统 Python 能 `import fontTools` |
 
    轻量版用户先装依赖（选一种）：
 

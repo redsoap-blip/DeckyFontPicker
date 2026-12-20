@@ -95,7 +95,7 @@ CONFIG_USER_FIELDS = (
     "disabled_pages", "preview_level", "face_cache_mb", "preview_cache_mb", "default_font",
 )
 CONFIG_APP_NAME = "DeckyFontPicker"
-CONFIG_APP_VERSION = "2.3.5"
+CONFIG_APP_VERSION = "2.3.6"
 
 
 def _export_config_fields(state):
@@ -1737,6 +1737,7 @@ class Plugin:
         default_enabled = "default" not in disabled_pages
         css_pages = {}
         notes = []
+        errors = []
         paths = []
         strip = {"done": False, "fallback": False}
         for page in SLOT_PAGE_SCOPES:
@@ -1767,7 +1768,9 @@ class Plugin:
             except Exception as exc:
                 # 单页准备失败：该页按零注入处理，其余页不受影响
                 log(f"槽模式 {page} 页准备失败（该页零注入）: {exc}")
-                notes.append(f"[{page}] 准备失败（{exc}），该页零注入")
+                message = f"[{page}] 准备失败（{exc}），该页零注入"
+                notes.append(message)
+                errors.append(message)
                 css, info, page_paths, page_strip = "", {"notes": []}, [], {"done": False, "fallback": False}
             css_pages[page] = css
             paths.extend(page_paths)
@@ -1804,6 +1807,7 @@ class Plugin:
             "css_pages": css_pages,
             "region_mode": True,
             "region_notes": notes,
+            "region_errors": errors,
             "regular": None,
             "medium": None,
             "bold": None,
@@ -2617,6 +2621,7 @@ class Plugin:
             "custom_slots_active": custom_slots_active,
             "region_mode": bool(self._css_pages),
             "region_notes": list(self._detail.get("region_notes") or []),
+            "region_errors": list(self._detail.get("region_errors") or []),
             # 槽模式下「该页无声明 = 有意零注入」的页面（面板据此不显示「未注入」）。
             # 从 _css_pages 直接推导，不依赖注入时序（动态注入是后台任务，取 payload 时可能还没跑完）
             "zero_pages": sorted(p for p in REGION_PAGES if not self._css_pages.get(p))
