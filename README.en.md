@@ -170,7 +170,6 @@ DeckyFontPicker/fp/*.py
 
 **How do I remove everything?** Press `Restore Steam default font` in the panel. To clean up traces as well, delete `~/homebrew/data/DeckyFontPicker/` (extracted cache), `~/homebrew/settings/DeckyFontPicker/state.json` (selection, favourites, history) and `~/homebrew/logs/DeckyFontPicker/` (logs).
 
-**Can it run alongside `FontPickerEN/`?** No. Both inject into the same Steam tabs, so only one may be enabled at a time.
 
 **Do fonts survive leaving Big Screen for the desktop?** The desktop main window is no longer re-injected automatically; the styles disappear with the Big Screen pages, and the UI-mode event re-injects them when you go back to Big Screen. User actions still inject as usual.
 
@@ -188,14 +187,12 @@ Injection runs in a bounded window: a Big Screen UI-mode change (and the start-u
 - `.ttf`, `.otf`, `.ttc` and `.otc` are supported; for collections only the face actually used is extracted.
 - System fonts and fontconfig are never modified — the plugin only injects styles into the current Steam session.
 - Returning to the desktop no longer auto-injects into the desktop main window; injection on entering Big Screen and on user actions is unchanged.
-- `FontPickerEN/` (the English-only package frozen at 1.2.0) cannot be enabled at the same time as the current build.
 - CEF Remote Debugging is a prerequisite of Decky Loader itself, inherited by the plugin — the combination "Decky works but CEF is off" does not exist; the plugin merely waits for the port during Steam's start-up.
 
 ## Repository layout
 
 ```
 DeckyFontPicker/     source of the current build (plugin.json, main.py, face_extract.py, dist/index.js, package.json, vendor/)
-FontPickerEN/        English-only package frozen at 1.2.0, kept so old releases stay reproducible; must not run next to the new build
 README.md            Chinese README
 README.en.md         this file
 docs/                LEGACY_FALLBACK.md and other archived docs

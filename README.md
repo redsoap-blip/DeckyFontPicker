@@ -173,7 +173,6 @@ DeckyFontPicker/fp/*.py
 
 **怎么彻底还原？** 先在面板点 `恢复 Steam 默认字体`；要连痕迹一起清掉，再删 `~/homebrew/data/DeckyFontPicker/`（抽取缓存）、`~/homebrew/settings/DeckyFontPicker/state.json`（选择、收藏与历史）、`~/homebrew/logs/DeckyFontPicker/`（日志）。
 
-**能和 `FontPickerEN/` 一起装吗？** 不能。两者注入同一批 Steam 标签页，同一时间只能启用一个。
 
 **退出大屏回桌面后字体还在吗？** 桌面主窗口不再自动补注入；大屏页面销毁后样式随之消失，再进大屏时由 UI 模式事件重新补注，用户动作也照常注入。
 
@@ -191,14 +190,12 @@ DeckyFontPicker/fp/*.py
 - 支持 `.ttf`、`.otf`、`.ttc`、`.otc`；集合字体只抽实际使用的 face。
 - 不改系统字体、不改 fontconfig，只为当前 Steam 会话注入样式。
 - 退出大屏回到桌面后不再自动补注桌面主窗口；进入大屏与用户动作的注入行为不变。
-- `FontPickerEN/`（1.2.0 冻结的英文单语包）不能与当前版本同时启用。
 - CEF 远程调试是 Decky Loader 自身的前提，插件继承它 —— 不存在「Decky 能用但 CEF 关闭」这种组合，插件只在 Steam 启动早期等调试口就绪。
 
 ## 仓库结构
 
 ```
 DeckyFontPicker/     当前版本源码（plugin.json、main.py、face_extract.py、dist/index.js、package.json、vendor/）
-FontPickerEN/        1.2.0 冻结的英文单语包，仅为旧 release 可复现保留，不能与新版同时启用
 README.md            本文件（简体中文）
 README.en.md         英文说明
 docs/                LEGACY_FALLBACK.md 等归档文档
