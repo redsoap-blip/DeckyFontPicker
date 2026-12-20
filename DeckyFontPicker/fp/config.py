@@ -5,14 +5,12 @@ import re
 import sys
 import threading
 
-# 搬迁兼容：本文件的 __file__ 现在指向 fp/ 子目录，而原 main.py 用 __file__ 回退插件根目录。
-# 预置 DECKY_PLUGIN_DIR 让下方 PLUGIN_DIR 常量保持搬迁前的求值与语义（外部已设置则不覆盖）。
-
-
 HOME = os.path.expanduser("~")
 
 
-PLUGIN_DIR = os.environ.get("DECKY_PLUGIN_DIR") or os.path.dirname(os.path.abspath(__file__))
+PLUGIN_DIR = os.environ.get("DECKY_PLUGIN_DIR") or os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__))
+)
 
 
 # 自带 fontTools 的变体：把插件目录下的 vendor 放到 sys.path 最前。
@@ -88,12 +86,6 @@ _FC_WEIGHTS = [
 WOFF2_MAX_BYTES = 3 * 1024 * 1024
 
 
-# 抽取缓存上限：按文件算（不是按字体/字重算）。最坏实况：西文 ttc 三字重的
-# 整 face + 剔字产物共 6 个 + 中文槽 ttc 三字重 3 个 = 9，上限从 2 提到 9；
-# 启动清理改为按 state 反推保护集，清理的「保护优先于上限」逻辑不变
-CACHE_KEEP_FILES = 9
-
-
 CACHE_EXTS = (".ttf", ".otf", ".woff", ".woff2")
 
 
@@ -117,10 +109,6 @@ PREFERRED_CJK = [
 
 
 EMOJI_FALLBACK = ["Twemoji", "Noto Color Emoji"]
-
-
-# 注入模式：只保留抽取嵌入（local() 按名引用已弃用）
-MODE_EXTRACT = "extract"
 
 
 # 内部 family 名：注入时用它承载 @font-face，重新注入时旧的会被整体替换。
@@ -289,7 +277,6 @@ DYNAMIC_PREFIX = {"menu": "MainMenu_uid", "qam": "QuickAccess_uid"}
 
 
 # 兜底 tab：注入成功也不代表大屏界面真的用上了样式，状态里一律不算「已注入」。
-# SharedJSContext 已从 main 候选里移除，这里只作为历史 state / 未来兜底的防御。
 FALLBACK_TABS = {"SharedJSContext"}
 
 
@@ -385,9 +372,12 @@ STATE_VERSION = 1  # state.json 结构版本号；无 _v 或低于此值视为�
 # --------------------------------------------------------------------------- #
 # 自定义槽 i18n（规格 §7.2）
 #
-# 编辑器 JS 里的 SLOT_I18N / slotText 由 editor.py 注入；这里放同源文案表，供
-# RPC 返回的错误信息与后端取词复用。回退链固定为「当前语言 → en → key 本身」，
-# key 作最终回退，永不空白。首版 zh-CN 写真实文案，en 先给英文占位。
+# 唯一数据源：editor.py 在 serve_config 返回页面前把本表 json.dumps 注入前端
+# `var SLOT_I18N = ...;`（并把 < 转义为 \u003c，防 </script> 提前闭合）。
+# 前端 JS 不再硬编码文案表；新增 / 修改文案只改这里即可同时生效前端。
+# 键集合 = 原前端 JS 表（98 键，文案以前端为准）+ config 旧表独有的后端键
+# （slot.sample.* 等，供 slot_text / 后端错误信息使用）。
+# 回退链固定为「当前语言 → en → key 本身」，key 作最终回退，永不空白。
 # 只新增键，不触碰上面的剔字掩码 / 字体链 / 注入常量。
 # --------------------------------------------------------------------------- #
 
@@ -396,57 +386,77 @@ SLOT_I18N = {
         "slot.title": "自定义槽",
         "slot.add": "添加自定义槽",
         "slot.addFromPreset": "从预设库添加",
-        "slot.migrate": "从旧配置迁移",
-        "slot.rollback": "回滚到旧配置",
+        "slot.rebuildBuiltin": "一键重建内置槽",
         "slot.name": "名称",
         "slot.enabled": "启用",
-        "slot.selector": "选择器",
+        "slot.selector": "selector",
         "slot.selectorEdit": "编辑 selector",
-        "slot.selectorHint": "每行一条 CSS selector；逗号分隔的列表会逐项生成规则",
-        "slot.selectorEmpty": "未填写 selector，该槽不会生成任何规则",
-        "slot.fontLatin": "西文字体",
-        "slot.fontCjk": "中日韩字体",
+        "slot.selectorHint": "每行一条 CSS selector；逗号分隔的列表会在生成时逐项拆分。禁止 { } ; @ 等规则注入字符。",
+        "slot.selectorEmpty": "暂无 selector（该槽不会生成规则）",
+        "slot.selectorInsert": "插入预设",
+        "slot.fontLatin": "西文",
+        "slot.fontCjk": "中日韩",
         "slot.chooseFont": "选择字体",
-        "slot.clearFont": "清除字体",
+        "slot.clearFont": "清除",
+        "slot.clearFontFor": "清除{0}",
         "slot.priority": "优先级",
-        "slot.descendants": "包含后代元素",
+        "slot.descendants": "包含后代",
         "slot.pageScope": "页面作用域",
-        "slot.scriptSplit": "脚本分槽覆盖",
+        "slot.scriptSplit": "本槽脚本覆盖",
+        "slot.inherit": "继承全局",
+        "slot.splitOn": "分脚本",
+        "slot.splitOff": "不分脚本",
         "slot.italic": "斜体",
         "italic": "斜体",
         "subItalic": "斜体",
         "slot.builtin": "内置",
         "slot.origin.preset": "预设",
-        "slot.origin.user": "自定义",
-        "slot.origin.migrated": "迁移",
+        "slot.origin.user": "自建",
         "slot.verify.precise": "精确命中",
         "slot.verify.mishit": "误伤候选",
         "slot.verify.unverified": "未验证",
         "slot.baseSuppressed": "全局字体压制中",
-        "slot.native": "Steam 原生字体",
-        "slot.empty": "还没有槽，添加一个或先从预设库选择",
+        "slot.native": "Steam 原生",
+        "slot.empty": "还没有槽，添加一个或先从预设库选择。",
         "slot.moveUp": "上移",
         "slot.moveDown": "下移",
         "slot.delete": "删除",
-        "slot.deleteConfirm": "确定删除这个槽吗？内置槽删除后可一键重建。",
-        "slot.resetAll": "重置全部",
-        # 卡片内嵌预览条示例文字（§6.1 / §7.2 slot.sample.<槽id>）
-        "slot.sample.builtin_body": "Last played today",
-        "slot.sample.preset_game_title": "游戏名",
-        "slot.sample.preset_game_time": "游戏时间 12:34",
-        "slot.sample.preset_button_text": "PLAY 开始游戏",
-        "slot.sample.preset_hotkey_hint": "F1 / Enter / Esc",
-        "slot.sample.preset_qam_panel_title": "快速设置",
-        "slot.sample.preset_qam_setting_label": "飞行模式",
-        "slot.sample.preset_qam_group_title": "音频 / 其他",
-        "slot.sample.preset_toast_empty": "没有新通知",
-        "slot.sample.preset_bigpic_button": "更小 / 更大字体",
-        # 后端错误文案（§7.2 error_key）
-        "err.badSlotId": "槽 id 无效或不存在",
-        "err.builtinImmutable": "内置槽操作失败",
-        "err.emptySelector": "selector 列表为空",
-        "err.badPageScope": "页面作用域无效",
-        # 配置导出 / 导入（与 editor.py 前端 SLOT_I18N 同源）
+        "slot.deleteConfirm": "确定删除这个槽？可从右侧区域库重新添加。",
+        "slot.resetAll": "重置所有页面",
+        "slot.resetPage": "重置本页",
+        "slot.resetAllDone": "已重置所有页面槽字体，全局字体保留",
+        "slot.resetPageDone": "已重置本页槽字体",
+        "slot.resetDefault": "重置默认",
+        "slot.resetDefaultDone": "已重置默认页字体",
+        "slot.defaultTitle": "默认字体",
+        "slot.defaultHint": "默认页只配置一套默认字体：其他页面的槽位未设置某脚本字体时跟随这里的设置；槽自身已设置的字体会覆盖默认，未设置的脚本继续跟随默认。",
+        "slot.defaultInherited": "跟随默认页字体",
+        "slot.preview": "预览",
+        "slot.advanced": "高级",
+        "slot.hideAdvanced": "收起高级",
+        "slot.selectorCount": "共 {n} 条",
+        "slot.selectorInvalid": "含非法字符 { } ; @，已忽略该行",
+        "slot.presetTitle": "从预设库添加",
+        "slot.presetAdd": "添加所选",
+        "slot.presetHint": "预设来自实测证据，默认不启用；添加后可自行调整。",
+        "zoneLib.title": "注入区域库",
+        "zoneLib.hint": "点击 ＋ 添加到槽列表，添加后在左侧卡片查看与预览",
+        "zoneLib.hintPage": " 的注入区域，点 ＋ 加入",
+        "zoneLib.emptyPage": "此页面暂无可用区域预设",
+        "zoneLib.add": "＋",
+        "zoneLib.added": "✓",
+        "zoneLib.empty": "暂无可用区域预设",
+        "zoneLib.groupAny": "通用",
+        "zoneLib.defaultHint": "默认页只配置默认字体",
+        "zoneLib.defaultEmpty": "默认页只配置默认字体，无需添加槽位",
+        "slot.allPages": "所有页面",
+        "slot.save": "保存",
+        "slot.cancel": "取消",
+        "slot.addDone": "已添加槽",
+        "err.badSlotId": "槽 id 非法",
+        "err.builtinImmutable": "内置槽不可变",
+        "err.emptySelector": "selector 不能为空",
+        "err.badPageScope": "页面作用域非法",
         "config.export": "导出配置",
         "config.import": "导入配置",
         "config.exportTip": "导出收藏 / 历史 / 字体等用户配置到 JSON 文件",
@@ -457,60 +467,103 @@ SLOT_I18N = {
         "config.exportFailed": "导出配置失败",
         "config.badJson": "配置文件解析失败：不是合法 JSON",
         "config.readFailed": "读取配置文件失败",
+        "config.updateMap": "更新 UI 映射",
+        "config.updateMapTip": "从 DeckThemes 拉取最新 CSS class 翻译表并重新生成槽 CSS；Steam 更新后槽失效时点这里",
+        "config.updatingMap": "更新中…",
+        "config.mapUpdatedDetail": "UI 映射已更新：{aliases} 条别名 / {components} 个组件",
+        "config.copyLog": "复制日志",
+        "config.copyLogTip": "复制插件最新日志尾部到剪贴板",
+        "config.logCopied": "日志已复制",
+        "config.logFailed": "复制日志失败",
+        "config.logReadFail": "日志读取失败",
+        "config.clipboardDenied": "剪贴板不可用",
+        # 以下为 config.py 旧表独有、原前端 JS 表没有的后端专用键（保留原值）
+        "slot.sample.builtin_body": "Last played today",
+        "slot.sample.preset_game_title": "游戏名",
+        "slot.sample.preset_game_time": "游戏时间 12:34",
+        "slot.sample.preset_button_text": "PLAY 开始游戏",
+        "slot.sample.preset_hotkey_hint": "F1 / Enter / Esc",
+        "slot.sample.preset_qam_panel_title": "快速设置",
+        "slot.sample.preset_qam_setting_label": "飞行模式",
+        "slot.sample.preset_qam_group_title": "音频 / 其他",
+        "slot.sample.preset_toast_empty": "没有新通知",
+        "slot.sample.preset_bigpic_button": "更小 / 更大字体",
     },
     "en": {
         "slot.title": "Custom slots",
         "slot.add": "Add custom slot",
         "slot.addFromPreset": "Add from presets",
-        "slot.migrate": "Migrate from old config",
-        "slot.rollback": "Roll back to old config",
+        "slot.rebuildBuiltin": "Rebuild built-in slots",
         "slot.name": "Name",
         "slot.enabled": "Enabled",
-        "slot.selector": "Selector",
-        "slot.selectorEdit": "Edit selector",
-        "slot.selectorHint": "One CSS selector per line; comma lists expand to multiple rules",
-        "slot.selectorEmpty": "No selector set, this slot generates no rules",
-        "slot.fontLatin": "Latin font",
-        "slot.fontCjk": "CJK font",
+        "slot.selector": "selector",
+        "slot.selectorEdit": "Edit selectors",
+        "slot.selectorHint": "One CSS selector per line. Rule-injection chars { } ; @ are rejected.",
+        "slot.selectorEmpty": "No selectors (this slot emits no rules)",
+        "slot.selectorInsert": "Insert preset",
+        "slot.fontLatin": "Latin",
+        "slot.fontCjk": "CJK",
         "slot.chooseFont": "Choose font",
-        "slot.clearFont": "Clear font",
+        "slot.clearFont": "Clear",
+        "slot.clearFontFor": "Clear {0}",
         "slot.priority": "Priority",
         "slot.descendants": "Include descendants",
         "slot.pageScope": "Page scope",
-        "slot.scriptSplit": "Script split override",
+        "slot.scriptSplit": "Script override",
+        "slot.inherit": "Inherit global",
+        "slot.splitOn": "Split scripts",
+        "slot.splitOff": "No split",
         "slot.italic": "Italic",
         "italic": "Italic",
         "subItalic": "Italic",
         "slot.builtin": "Built-in",
         "slot.origin.preset": "Preset",
         "slot.origin.user": "Custom",
-        "slot.origin.migrated": "Migrated",
-        "slot.verify.precise": "Precise match",
-        "slot.verify.mishit": "Possible mis-hit",
+        "slot.verify.precise": "Precise",
+        "slot.verify.mishit": "Mis-hit",
         "slot.verify.unverified": "Unverified",
-        "slot.baseSuppressed": "Global font active",
-        "slot.native": "Steam native font",
-        "slot.empty": "No slots yet, add one or pick from presets",
+        "slot.baseSuppressed": "Suppressed by global font",
+        "slot.native": "Steam native",
+        "slot.empty": "No slots yet. Add one or pick from presets.",
         "slot.moveUp": "Move up",
         "slot.moveDown": "Move down",
         "slot.delete": "Delete",
-        "slot.deleteConfirm": "Delete this slot? Built-in slots can be rebuilt.",
-        "slot.resetAll": "Reset all",
-        "slot.sample.builtin_body": "Last played today",
-        "slot.sample.preset_game_title": "Game title",
-        "slot.sample.preset_game_time": "Play time 12:34",
-        "slot.sample.preset_button_text": "PLAY",
-        "slot.sample.preset_hotkey_hint": "F1 / Enter / Esc",
-        "slot.sample.preset_qam_panel_title": "Quick settings",
-        "slot.sample.preset_qam_setting_label": "Flight mode",
-        "slot.sample.preset_qam_group_title": "Audio / Other",
-        "slot.sample.preset_toast_empty": "No new notifications",
-        "slot.sample.preset_bigpic_button": "Smaller / Larger text",
-        "err.badSlotId": "Invalid or missing slot id",
-        "err.builtinImmutable": "Built-in slot operation failed",
-        "err.emptySelector": "Selector list is empty",
+        "slot.deleteConfirm": "Delete this slot? You can add it again from the zone library.",
+        "slot.resetAll": "Reset all pages",
+        "slot.resetPage": "Reset page",
+        "slot.resetAllDone": "All page slot fonts reset; global font kept",
+        "slot.resetPageDone": "This page's slot fonts reset",
+        "slot.resetDefault": "Reset default",
+        "slot.resetDefaultDone": "Default page fonts reset",
+        "slot.defaultTitle": "Default fonts",
+        "slot.defaultHint": "The Default page holds one set of default fonts: slots on other pages inherit it for any script left unset; a slot's own font overrides the default, while unset scripts still follow it.",
+        "slot.defaultInherited": "Inherited from Default page",
+        "slot.preview": "Preview",
+        "slot.advanced": "Advanced",
+        "slot.hideAdvanced": "Hide advanced",
+        "slot.selectorCount": "{n} total",
+        "slot.selectorInvalid": "Line ignored: illegal chars { } ; @",
+        "slot.presetTitle": "Add from presets",
+        "slot.presetAdd": "Add selected",
+        "slot.presetHint": "Presets come from verified evidence and are disabled by default.",
+        "zoneLib.title": "Injection zone library",
+        "zoneLib.hint": "Click + to add a slot; view and preview it in the card after adding",
+        "zoneLib.hintPage": " zones, click + to add",
+        "zoneLib.emptyPage": "No presets for this page",
+        "zoneLib.add": "+",
+        "zoneLib.added": "✓",
+        "zoneLib.empty": "No zone presets available",
+        "zoneLib.groupAny": "Any page",
+        "zoneLib.defaultHint": "The Default page only configures default fonts",
+        "zoneLib.defaultEmpty": "The Default page only configures default fonts; no slots to add",
+        "slot.allPages": "All pages",
+        "slot.save": "Save",
+        "slot.cancel": "Cancel",
+        "slot.addDone": "Slot added",
+        "err.badSlotId": "Invalid slot id",
+        "err.builtinImmutable": "Built-in slot is immutable",
+        "err.emptySelector": "Selector cannot be empty",
         "err.badPageScope": "Invalid page scope",
-        # Config export / import (same keys as editor.py front-end SLOT_I18N)
         "config.export": "Export config",
         "config.import": "Import config",
         "config.exportTip": "Export favorites / history / fonts and other user settings to a JSON file",
@@ -521,6 +574,27 @@ SLOT_I18N = {
         "config.exportFailed": "Failed to export config",
         "config.badJson": "Invalid config file: not valid JSON",
         "config.readFailed": "Failed to read config file",
+        "config.updateMap": "Update UI mapping",
+        "config.updateMapTip": "Fetch the latest DeckThemes CSS class translation table and regenerate slot CSS; use this when slots stop working after a Steam update",
+        "config.updatingMap": "Updating…",
+        "config.mapUpdatedDetail": "UI mapping updated: {aliases} aliases / {components} components",
+        "config.copyLog": "Copy log",
+        "config.copyLogTip": "Copy the latest plugin log tail to the clipboard",
+        "config.logCopied": "Log copied",
+        "config.logFailed": "Failed to copy log",
+        "config.logReadFail": "Failed to read log",
+        "config.clipboardDenied": "Clipboard unavailable",
+        # 以下为 config.py 旧表独有、原前端 JS 表没有的后端专用键（保留原值）
+        "slot.sample.builtin_body": "Last played today",
+        "slot.sample.preset_game_title": "Game title",
+        "slot.sample.preset_game_time": "Play time 12:34",
+        "slot.sample.preset_button_text": "PLAY",
+        "slot.sample.preset_hotkey_hint": "F1 / Enter / Esc",
+        "slot.sample.preset_qam_panel_title": "Quick settings",
+        "slot.sample.preset_qam_setting_label": "Flight mode",
+        "slot.sample.preset_qam_group_title": "Audio / Other",
+        "slot.sample.preset_toast_empty": "No new notifications",
+        "slot.sample.preset_bigpic_button": "Smaller / Larger text",
     },
 }
 

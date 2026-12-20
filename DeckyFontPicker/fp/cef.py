@@ -31,6 +31,22 @@ DESKTOP_CONFIG_DEFAULT_PORT = 21890
 # state 持久键（D2）：token 跨重启复用 → /config?token=… URL 稳定可收藏。
 DESKTOP_CONFIG_TOKEN_KEY = "desktop_config_token"
 
+# CEF 端口探测里回落候选（CEF_PORTS）的来源标记
+_SRC_FALLBACK = "回落端口"
+
+# Decky RPC 失败文本里「目标已不存在」的判定子串
+_NOT_FOUND_TEXT = "not found"
+
+
+def _is_config_path(path):
+    """是否桌面编辑器 /config 路由组（/config 或 /config/...）。"""
+    return path == "/config" or path.startswith("/config/")
+
+
+def _is_not_found(text):
+    """RPC 文本是否表示 tab/样式已不存在（Decky 各版本错误串都带 not found）。"""
+    return _NOT_FOUND_TEXT in str(text or "")
+
 
 def _font_handler(owner):
     """构造字体服务 Handler（cef.py 1.4.33）。
@@ -51,6 +67,12 @@ def _font_handler(owner):
             self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "*")
 
+        def _not_found(self):
+            self.send_response(404)
+            self._cors()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
         def do_OPTIONS(self):
             self.send_response(204)
             self._cors()
@@ -68,11 +90,19 @@ def _font_handler(owner):
             # POST 路径一律 405）。其余路径维持基线行为（缺省 501 Unsupported
             # method），字体路径的 POST 语义与本文件旧版完全一致。
             path = self.path.split("?")[0]
-            if path == "/config" or path.startswith("/config/"):
+            if _is_config_path(path):
+                raw_length = self.headers.get("Content-Length")
                 try:
-                    length = int(self.headers.get("Content-Length") or 0)
+                    length = int(raw_length or 0)
                 except ValueError:
-                    length = 0
+                    log(f"/config POST Content-Length 非法: {raw_length!r}")
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                    self.end_headers()
+                    return
                 if length > CONFIG_API_BODY_LIMIT:
                     # body 大小上限（pre.3/pre.4 同款 64KB）：超限 413 且不再读体、
                     # 直接断开（免得超大 body 挂住线程）。
@@ -92,31 +122,22 @@ def _font_handler(owner):
             path = self.path.split("?")[0]
             # 桌面编辑器 /config 整组路由，先于字体路径分流（token 校验在
             # serve_config 内做；响应不带 CORS——同源页）
-            if path == "/config" or path.startswith("/config/"):
+            if _is_config_path(path):
                 serve_config(owner, self, self.path, head_only)
                 return
             prefix = f"/f/{owner.token}/"
             if not path.startswith(prefix):
-                self.send_response(404)
-                self._cors()
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+                self._not_found()
                 return
             item = owner._assets.get(path[len(prefix):])
             if item is None:
-                self.send_response(404)
-                self._cors()
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+                self._not_found()
                 return
             file_path, mime = item
             try:
                 size = os.path.getsize(file_path)
             except OSError:
-                self.send_response(404)
-                self._cors()
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+                self._not_found()
                 return
             self.send_response(200)
             self._cors()
@@ -194,11 +215,9 @@ class FontServer:
         token 读失败崩启动；落盘失败也只降级为「本进程内有效」。"""
         if self.token:
             return self.token
-        stored = None
         try:
             candidate = read_state().get(DESKTOP_CONFIG_TOKEN_KEY)
-            if isinstance(candidate, str) and candidate:
-                stored = candidate
+            stored = candidate if isinstance(candidate, str) and candidate else None
         except Exception:
             stored = None  # state 损坏 → 重掷
         if stored:
@@ -303,7 +322,7 @@ def _classify_remove_failure(result_text):
     包装串 "exceptions must derive from BaseException"（两种实测都对应 tab 已
     不存在）。其余一律 real——Decky 改版后退化为大声日志是 fail-safe。"""
     text = str(result_text or "")
-    if "not found" in text or "exceptions must derive from BaseException" in text:
+    if _is_not_found(text) or "exceptions must derive from BaseException" in text:
         return "gone"
     return "real"
 
@@ -376,11 +395,11 @@ def _cef_why_message(attempts):
     attempts: [(port, source, detail), ...] 按尝试顺序,source 为 _cef_port_hint
     的说明或"回落端口",detail 为异常文本。主端口(hint/8080)失败原因优先呈现,
     回落端口并列补充;仅当没有任何主端口尝试记录时才单独报回落。"""
-    mains = [(p, s, d) for p, s, d in attempts if s != "回落端口"]
-    fallbacks = [(p, s, d) for p, s, d in attempts if s == "回落端口"]
+    mains = [(p, s, d) for p, s, d in attempts if s != _SRC_FALLBACK]
+    fallbacks = [(p, s, d) for p, s, d in attempts if s == _SRC_FALLBACK]
     if not mains and fallbacks:
         p, _s, d = fallbacks[0]
-        return f"回落端口 {p} 不可用（{d}）"
+        return f"{_SRC_FALLBACK} {p} 不可用（{d}）"
     parts = [f"主端口 {p} 无响应（{d}）" for p, _s, d in mains]
     parts += [f"回落 {p} 亦不可用" for p, _s, d in fallbacks]
     return "；".join(parts)
@@ -398,7 +417,7 @@ def _cef_fetch(force=False):
             ports.append((hint, source))
         for fallback in CEF_PORTS:
             if fallback not in [p for p, _ in ports]:
-                ports.append((fallback, "回落端口"))
+                ports.append((fallback, _SRC_FALLBACK))
         tabs, used, why = None, None, ""
         attempts = []
         for candidate, src in ports:
@@ -421,10 +440,9 @@ def _cef_fetch(force=False):
 def _cef_log_state(ok, reason):
     """只在「可用 ⇄ 不可用」状态变化时打一行日志，避免每轮刷屏。"""
     prev = _CEF_CACHE.get("state")
-    if prev is None or ok == prev:
-        _CEF_CACHE["state"] = ok
-        return
     _CEF_CACHE["state"] = ok
+    if prev is None or ok == prev:
+        return
     if ok:
         log(f"CEF 调试口恢复：{reason}")
     else:
@@ -454,8 +472,7 @@ def _style_exists(tab, css_id):
     """
     res = _eval_in_tab(tab, f"document.getElementById({json.dumps(css_id)}) !== null")
     if not res.get("success"):
-        text = str(res.get("result") or "")
-        if "not found" in text:
+        if _is_not_found(res.get("result")):
             return False
         return None
     inner = res.get("result")

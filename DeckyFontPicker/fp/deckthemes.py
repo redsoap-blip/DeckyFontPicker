@@ -12,9 +12,8 @@ CSS Loader 的自动修复机制：DeckThemes 把 Steam 客户端历代改名的
   （不做 24h 周期轮询，Steam 更新后由用户点编辑器「更新 UI 映射」按钮走 refresh_now
   手动刷新）；离线/失败沿用缓存；state.auto_update_map=false 时不做自动联网检查
   （只读本地缓存，手动刷新不受影响）；
-- 表来源按 Steam 分支自动选择（旧环境变量 `DFP_TRANSLATIONS_BETA=1` 仍兼容，仅作
-  开发覆盖）：与 CSS Loader 同款读 `~/.steam/steam/package/beta`，内容不是
-  `steamdeck_stable` 即按测试版处理；
+- 表来源按 Steam 分支自动选择：与 CSS Loader 同款读
+  `~/.steam/steam/package/beta`，内容不是 `steamdeck_stable` 即按测试版处理；
 - 后台拉取成功后若映射内容相对旧表有变化，通过 `set_on_change` 注册的回调通知
   插件（插件调度回事件循环重新应用槽 CSS，不用等手动按钮/重启）；
 - `latest = arr[-1]`，其余别名映射到 latest；
@@ -38,14 +37,14 @@ import time
 import urllib.request
 
 from .config import RUNTIME_DIR
+from .state import read_state
 from .util import log
 
 STABLE_URL = "https://api.deckthemes.com/stable.json"
 BETA_URL = "https://api.deckthemes.com/beta.json"
 CACHE_FILE = os.path.join(RUNTIME_DIR, "css_translations.json")
 CACHE_FILE_BETA = os.path.join(RUNTIME_DIR, "css_translations_beta.json")
-STEAM_BETA_FILE = os.environ.get("DFP_STEAM_BETA_FILE") or os.path.expanduser(
-    "~/.steam/steam/package/beta")
+STEAM_BETA_FILE = os.path.expanduser("~/.steam/steam/package/beta")
 RETRY_BACKOFF = 300          # 拉取失败后 5 分钟内不再自动重试
 FETCH_TIMEOUT = 6            # 单次 socket 操作超时；完整下载 2.5MB 实测可到 ~9s
 WAIT_TIMEOUT = 24            # 手动刷新等待线程结束的上限（RPC 桥总超时 30s）
@@ -87,12 +86,14 @@ def steam_beta_active():
     return content not in ("steamdeck_stable",)
 
 
-def resolve_channel():
-    """自动选择 stable / beta；旧环境变量 DFP_TRANSLATIONS_BETA=1 仍可强制 beta。"""
-    env = os.environ.get("DFP_TRANSLATIONS_BETA", "").strip().lower()
-    if env in ("1", "true", "yes", "on"):
-        return CHANNEL_BETA
-    return CHANNEL_BETA if steam_beta_active() else CHANNEL_STABLE
+def resolve_channel(beta=None):
+    """自动选择 stable / beta。
+
+    beta 可传入调用方已读到的 steam_beta_active() 结果，避免 get_status 重复读
+    同一文件并保证 channel 与 steam_beta 字段同源。"""
+    if beta is None:
+        beta = steam_beta_active()
+    return CHANNEL_BETA if beta else CHANNEL_STABLE
 
 
 def _translations_url(channel=None):
@@ -219,7 +220,6 @@ def _refresh_worker(channel, manual=False):
 def _auto_update_enabled():
     """state.auto_update_map（缺省关）；读 state 失败时按关处理，不联网。"""
     try:
-        from .state import read_state
         return bool(read_state().get("auto_update_map", False))
     except Exception:
         return False
@@ -270,7 +270,8 @@ def get_mapping(refresh=False, wait=False):
 
 def get_status():
     """翻译表状态快照（供编辑器按钮显示结果/测试用）。"""
-    channel = resolve_channel()
+    beta = steam_beta_active()
+    channel = resolve_channel(beta)
     with _lock:
         _load_cache_locked(channel)
         raw = _state["raw"]
@@ -284,7 +285,7 @@ def get_status():
             "loading": bool(_state["loading"]),
             "channel": channel,
             "last_channel": _state.get("last_channel"),
-            "steam_beta": steam_beta_active(),
+            "steam_beta": beta,
             "auto_update": _auto_update_enabled(),
         }
 

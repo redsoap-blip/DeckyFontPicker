@@ -112,7 +112,6 @@ def _human_size(size):
         if value < 1024 or unit == "GiB":
             return f"{int(value)} {unit}" if unit == "B" else f"{value:.1f} {unit}"
         value /= 1024
-    return f"{size} B"
 
 
 def _fonttools_refresh(force=False):
@@ -173,12 +172,8 @@ def _require_fonttools_if_needed(faces, subset_needed=False):
     if ok:
         return
     name = os.path.basename(need[0]["file"])
-    if reason == "subset":
-        raise _KeyedError(
-            "err.fonttoolsSubset", [name],
-            message=f"缺少 python-fonttools 依赖，请安装后重试（{name}）",
-        )
+    key = "err.fonttoolsSubset" if reason == "subset" else "err.fonttoolsMissing"
     raise _KeyedError(
-        "err.fonttoolsMissing", [name],
+        key, [name],
         message=f"缺少 python-fonttools 依赖，请安装后重试（{name}）",
     )

@@ -13,27 +13,22 @@ wClSnbWsCHk 若直接改 overflow:clip 会让离屏轮播项宽度从 53px 涨�
 """
 
 ITALIC_CLIP_MARGIN = "0.25em"
+_CLIP_DECLS = f"overflow:clip!important;overflow-clip-margin:{ITALIC_CLIP_MARGIN}!important;"
 
 # (selector, css_declarations)；同一规则只写实测通过的组合。
 ITALIC_CLIP_RULES = (
-    ('[class*="mD402PM9LNI"]',
-     'overflow:clip!important;overflow-clip-margin:0.25em!important;'),
-    ('[class*="NbIMWHffcxM"]',
-     'overflow:clip!important;overflow-clip-margin:0.25em!important;'),
-    ('[class*="UezQQmp7WEg"][class*="_7binBMtXv2E"]',
-     'overflow:clip!important;overflow-clip-margin:0.25em!important;'),
+    ('[class*="mD402PM9LNI"]', _CLIP_DECLS),
+    ('[class*="NbIMWHffcxM"]', _CLIP_DECLS),
+    ('[class*="UezQQmp7WEg"][class*="_7binBMtXv2E"]', _CLIP_DECLS),
     # 容器自身 font-size=12px，内部卡片标题是 18px：0.25em 只有 3px，盖不住 18px
     # 标题的合成斜体墨迹越界（~4px，还需盖住子层的裁剪边界），这里按 0.5em（6px）留余量。
     ('[class*="UezQQmp7WEg"][class*="wClSnbWsCHk"]',
      'overflow:clip!important;overflow-clip-margin:0.5em!important;min-width:0!important;'),
-    ('[class*="UezQQmp7WEg"][class*="ZZkmNwpwp2o"]',
-     'overflow:clip!important;overflow-clip-margin:0.25em!important;'),
-    ('[class*="aPXbO-byVuA"]',
-     'overflow:clip!important;overflow-clip-margin:0.25em!important;'),
+    ('[class*="UezQQmp7WEg"][class*="ZZkmNwpwp2o"]', _CLIP_DECLS),
+    ('[class*="aPXbO-byVuA"]', _CLIP_DECLS),
 )
 
 
 def italic_clip_css():
     """返回斜体裁切补偿 CSS 行列表；规则为空时返回空列表。"""
-    return [f"{selector}{{{decls}}}" for selector, decls in ITALIC_CLIP_RULES
-            if selector and decls]
+    return [f"{selector}{{{decls}}}" for selector, decls in ITALIC_CLIP_RULES]

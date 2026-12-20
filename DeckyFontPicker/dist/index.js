@@ -60,9 +60,7 @@
      * @property {boolean} cjk_split
      * @property {boolean} synth_weight_none
      * @property {boolean} auto_update_map
-     * @property {boolean} preview
      * @property {number} preview_level
-     * @property {number} expand_level
      * @property {number} preview_cache_mb  预览子集缓存字节上限（MB），1-30，默认 8
      * @property {number} face_cache_mb  主 face 缓存字节上限（MB），64-1024，默认 256
      * @property {{done: boolean, fallback: boolean}} strip
@@ -886,9 +884,9 @@
     // 最新闭包，避免 memo 跳过重渲染时读到旧状态。
 
     // 行内容：档位 0=纯名 / 1=方案 A 单行样张 / 2=网页同款三行（族名粗体样张 + 西文 + 中日韩）；
-    // expandLevel>0 追加 C 方案展开块。展开块 DOM 常驻但 display:none——Chromium 对隐藏内容
+    // 附带展开块：DOM 常驻但 display:none——Chromium 对隐藏内容
     // 不加载字体，聚焦时才真正渲染（懒加载）
-    function fpRowContent(font, sample, previewLevel, expandLevel, sampleLang, synthNone, noGlyph) {
+    function fpRowContent(font, sample, previewLevel, sampleLang, synthNone, noGlyph) {
         var slot = fpPreviewSlot(font.family);
         var familyCss = '"' + slot + '"';
         // data-* 只给 IO 用：滚进视口的预览行才去后端取 @font-face URL（懒加载）
@@ -913,7 +911,6 @@
                 }
             }
         }
-        if (expandLevel > 0) {
             // 展开行文本恒定 → lang 用常量；fp-ex-label 继承所在行 lang，不单独覆盖
             var lines = [
                 h("div", { className: "fp-ex-line fp-ex-lat", lang: "en", style: { "--fp-family": familyCss }, ...loadAttrs },
@@ -932,7 +929,6 @@
                     h("span", { className: "fp-ex-label" }, t("exKo")), SAMPLES.exKo));
             }
             kids.push(h("div", { className: "fp-ex" }, lines));
-        }
         // fp-font-row 标识类：只给字体行（ButtonItem 聚焦时 Steam 画白底），
         // 与档位滑块行（自绘 Focusable、深底聚焦）区分，避免聚焦态配色串味
         return h("div", { className: "fp-frow fp-font-row", style: { width: "100%", textAlign: "left" } }, kids);
@@ -998,11 +994,8 @@
                     else if (btn === BTN_Y && sectionId) api.current.collapseSection(sectionId);
                 },
             },
-                // ↓ 档位化预览：0=纯字体名（原 1.4.2 行为）/ 1=方案 A / 2=网页同款三行；
-                //   C 方案展开块由开关控制（expandLevel>0）
-                props.previewOn || props.expandLevel > 0
-                    ? fpRowContent(font, sample, props.previewLevel, props.expandLevel, sampleLang, props.synthNone, noGlyph)
-                    : font.family
+                // ↓ 档位化预览：0=纯字体名 / 1=方案 A / 2=网页同款三行；展开块常驻
+                fpRowContent(font, sample, props.previewLevel, sampleLang, props.synthNone, noGlyph)
             ),
             alias ? aliasLine(alias) : null
         );
@@ -1018,9 +1011,7 @@
             a.busy === b.busy &&
             a.isFav === b.isFav &&
             a.inUse === b.inUse &&
-            a.previewOn === b.previewOn &&
             a.previewLevel === b.previewLevel &&
-            a.expandLevel === b.expandLevel &&
             a.synthNone === b.synthNone &&
             a.noGlyph === b.noGlyph &&
             a.api === b.api;
@@ -1241,14 +1232,12 @@
         }
 
         // 只有真正改注入的动作 RPC 才写/清常驻错误；读取类方法不参与。
-        // 注：bundle 里重新注入的方法名是 "reapply"（不是 reapply_font），两者都列入以防别名。
         function call(method, args) {
             var ACTION_METHODS = {
                 set_font: true,
                 set_cjk_font: true,
                 set_split_options: true,
                 reapply: true,
-                reapply_font: true,
                 reset_font: true
             };
             var seq = ++reqSeqRef.current; // 发起前自增并捕获代号
@@ -1395,12 +1384,8 @@
                     seen[family] = "error";
                     return;
                 }
-                // 按真实字重注册全部面（400/500/600/700…）：600 请求才能按 CSS 规则
-                // 命中最近的真面；旧后端只给 url/bold_url 时退化为 400 + 700 两条。
-                var faceList = (Array.isArray(value.faces) && value.faces.length)
-                    ? value.faces
-                    : [{ weight: 400, url: value.url, mime: value.mime }].concat(
-                        value.bold_url ? [{ weight: 700, url: value.bold_url, mime: value.bold_mime }] : []);
+                // 按真实字重注册全部面（400/500/600/700…）：600 请求才能按 CSS 规则命中最近的真面。
+                var faceList = Array.isArray(value.faces) ? value.faces : [];
                 var rule = "";
                 for (var fi = 0; fi < faceList.length; fi++) {
                     var pf = faceList[fi];
@@ -1850,15 +1835,10 @@
         var synthNone = !!(state && state.synth_weight_none);
         var italic = !!(state && state.italic);
         var autoUpdateMap = !!(state && state.auto_update_map);
-        // 字体预览样张档位：0 关闭 / 1 方案 A / 2 方案 B（兼容旧布尔 preview 键，缺省视为 2）
+        // 字体预览样张档位：0 关闭 / 1 方案 A / 2 方案 B
         var previewLevel = 2;
-        var expandLevel = 1;  // 已取消开关，恒展开（与原勾选时行为一致）
-        if (state) {
-            if (typeof state.preview_level === "number") {
-                previewLevel = Math.max(0, Math.min(2, state.preview_level | 0));
-            } else {
-                previewLevel = state.preview === false ? 0 : 2;
-            }
+        if (state && typeof state.preview_level === "number") {
+            previewLevel = Math.max(0, Math.min(2, state.preview_level | 0));
         }
         // 预览缓存字节上限（MB）：payload 为后端权威值，收敛到 1-30
         var payloadCacheMb = 8;
@@ -1880,7 +1860,6 @@
         useEffect(function () {
             if (!faceCacheMbPendingRef.current) setFaceCacheMb(payloadFaceCacheMb);
         }, [payloadFaceCacheMb]);
-        var previewOn = previewLevel !== 0; // 兼容旧引用
 
         // 档位滑块行组件 TierSliderRow 已提到模块层（buttonOf 之后），
         // 内部改用原生 SliderField：方向键一次一档、点击拖拽即可调档。
@@ -1950,8 +1929,8 @@
             });
         }
 
-        // 预览样张档位 / C 方案开关：纯前端渲染开关，不改注入 CSS；后端只落盘不重新注入。
-        // 档位由原生 SliderField 的 onChange 落盘，C 方案开关由 ToggleField 落盘（setLevels）。
+        // 预览样张档位：纯前端渲染开关，不改注入 CSS；后端只落盘不重新注入。
+        // 档位由原生 SliderField 的 onChange 落盘（setLevels）。
         function setLevels(patch) {
             if (busy) return;
             setLastError(""); // 新动作开始：清掉上一次的常驻错误（同样走 set_split_options）
@@ -2591,9 +2570,7 @@
                 isFav: favorites.indexOf(font.family) !== -1,
                 // 一款字体可同时命中两个槽位（西文 + 中日韩），v1 合并显示一个「使用中」
                 inUse: font.family === current || !!(state && state.family_cjk === font.family),
-                previewOn: previewOn,
                 previewLevel: previewLevel,
-                expandLevel: expandLevel,
                 synthNone: synthNone,
                 noGlyph: !!(noGlyphState && noGlyphState[font.family]),
                 api: rowApiRef,
@@ -3019,8 +2996,7 @@
             h(TierSliderRow, { key: "fp-preview:row", label: t("previewSamples"), level: previewLevel,
                 setLevel: function (v) { setLevels({ preview_level: v }); },
                 notches: [t("levelOff"), t("notchA"), t("notchB")] }),
-            // C 方案聚焦展开：已取消 UI 开关，恒为开启（展开块常驻、聚焦时显示）
-            // 禁用假加粗：已独立于分槽主开关，无条件显示
+            // 聚焦展开块常驻（聚焦时显示）；禁用假加粗独立于分槽主开关，无条件显示
             h(deckyFrontendLib.PanelSectionRow, { key: "fp-split:synthrow" },
                 h(deckyFrontendLib.ToggleField, {
                     label: t("subSynth"),

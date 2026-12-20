@@ -8,16 +8,17 @@
 
 A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that applies any font already installed on your Steam Deck to the Steam Big Screen UI — Home, MainMenu, the Quick Access Menu, and notification toasts such as friend-online popups. It never writes to `~/homebrew/themes` and does not need CSS Loader: styles go in through Decky's own `inject_css_into_tab` and are removed again when you restore the default.
 
-**Current version: 2.3.2.** Two packages are available: `DeckyFontPicker-2.3.2.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-2.3.2-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
+**Current version: 2.3.5.** Two packages are available: `DeckyFontPicker-2.3.5.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-2.3.5-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
 
-### What's new in 2.3.2
+### What's new in 2.3.5
 
-- **True Latin / CJK independence**: with *Split by language* on, the Latin and CJK font families now divide glyphs strictly by character range. When only a CJK font is set and no Latin font is chosen, Latin text falls back to Steam's native Motiva Sans instead of being captured by the CJK font's Latin glyphs. Global injection (panel) and region injection (editor) now share the same rules.
-- **Real italic faces**: default-page fonts and slot fonts now register the font's own italic faces for global or per-slot italics (for example Sarasa Gothic Italic); synthetic oblique is used only when the font has no italic face at all.
-- **Default page fonts**: the region font editor gains a Default page where one set of default Latin / CJK fonts can be configured and inherited by slots on other pages when a script is unset; it can be reset independently.
-- **Auto-update UI mapping switch**: both the panel and the editor gain an *Auto-update UI mapping* toggle, off by default. When off, no automatic network check runs (local cache only; manual "Update UI mapping" still works); when on, it checks once per launch, avoiding extra data use for metered connections.
-- **Fixes**: global italic in region mode now prepares real italic faces for slot fonts; cache protection now covers default-page and italic face files.
-- All 2.3.1 features (free-form custom slots, italic support, automatic UI map updates, expanded slot presets and editor enhancements) are retained.
+- **Per-page enable / disable**: the Default page, the four content pages (Home / MainMenu / Quick Access / Notification toast), Shell, Unknown and custom pages can each be toggled on or off. A disabled page no longer generates its CSS. A new "Disable all pages / Enable all pages" switch flips them in one click.
+- **Custom pages (collections)**: a custom page is no longer bound to a single real page; elements from any page can be grouped in one collection. Each element keeps its own target pages (multiple or all). Disabling a collection pauses injection; deleting it returns its elements to their target pages.
+- **Default page redesign**: the default font is now a selectable card; selecting it reuses the font library and live specimen directly, so default Latin / CJK fonts can be set there. The Default page and normal pages share the same action buttons.
+- **Dual-slot preview**: with *Split by language* on and different effective Latin / CJK fonts, the preview title shows two lines and each specimen line uses its script's font; unset scripts fall back to Steam's native Motiva Sans / the first installed preferred CJK font.
+- **Editor UI polish**: search moved into the sort bar; category pills show per-category counts; the font library header is slimmer and reuses the global / default action buttons; selection states are unified; the three columns of the Fonts page and the Region default view are width-aligned.
+- **Cleanup**: removed the legacy regions model, legacy RPCs and legacy field compatibility; only the current slot and config model remains.
+- All 2.3.2 features (Latin / CJK independence, real italic faces, default page fonts, auto-update UI mapping switch) are retained.
 
 ## Install
 
@@ -25,8 +26,8 @@ A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that 
 
    | Package | Best for | Dependency |
    | --- | --- | --- |
-   | `DeckyFontPicker-2.3.2.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
-   | `DeckyFontPicker-2.3.2-lite.zip` | Small archive (~230 KB), self-managed deps | system Python with `fontTools` importable |
+   | `DeckyFontPicker-2.3.5.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
+   | `DeckyFontPicker-2.3.5-lite.zip` | Small archive (~230 KB), self-managed deps | system Python with `fontTools` importable |
 
    Lite users install the dependency first (pick one):
 
@@ -135,7 +136,7 @@ DeckyFontPicker/fp/*.py
 - Entry: the local editor address shown in the panel (`http://127.0.0.1:.../config?token=...`). The service binds only to `127.0.0.1` and is reachable from this machine only; click the address to copy it, and Refresh link invalidates the old address and issues a new one.
 - Two views switched from the header (the position is remembered across refreshes): **Fonts** (global injection) and **Region fonts** (per-region slots).
 - Fonts view: the left column holds Global font and Other settings (Split by language, Disable synthetic bold, preview / face cache limits), the middle column is the font library (All / History / Favorites / Latin / CJK category pills, instant search, sort by time or name, two-line samples per row), and the right column shows the live specimen (regular / bold, Chinese / Japanese / Korean; specimens use real observed UI text).
-- Region fonts view: the left column picks the page (Default / Home / MainMenu / Quick Access / Notification toasts / Shell), the middle column lists the Custom slot cards (per-slot italic toggle; the Default page shows the default-font card), and the right column is the Observed region library.
+- Region fonts view: the left column has a selectable default-font card at the top, followed by the page list (Home / MainMenu / Quick Access / Notification toasts / Shell / Unknown and custom pages, each with an enable toggle); the middle column lists the Custom slot cards (per-slot italic toggle), and the right column is the Observed region library. Selecting the Default page switches the middle and right columns to the font library and live specimen, where default Latin / CJK fonts can be set directly.
 - Slot cards: each shows the region name (read-only for system-detected regions) and the slot font, with a real-text specimen rendered in the slot font (e.g. a game title, play time). The whole card is draggable for reordering (smooth in-list swaps); × deletes directly with no confirmation.
 - Observed region library: lists regions probed from the live UI with their observed text; ＋ turns one into a slot. Built-in base slots (e.g. whole-page font) return to the library when deleted and can be restored with one click.
 - Other settings and cache limits share one panel across both views; refreshing (F5) returns to the previous view and page without flashing the home page.

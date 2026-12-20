@@ -4,7 +4,7 @@ import json
 import os
 import time
 
-from .config import MODE_EXTRACT, PREVIEW_CACHE_DEFAULT_MB, STATE_FILE, STATE_VERSION
+from .config import PREVIEW_CACHE_DEFAULT_MB, STATE_FILE, STATE_VERSION
 from .util import log
 
 
@@ -25,58 +25,17 @@ def write_state(data):
     os.replace(tmp, _state_path())
 
 
-def _migrate_state(data):
-    """把 state.json 迁移到 STATE_VERSION。
-
-    纯函数：只读传入 dict，返回 (新 dict, actions)；不读写磁盘、不触发注入。
-    actions 里的 mode_from 供 Plugin._main 保留「重新注入一次」的副作用。
-    """
-    actions = {}
-    if not isinstance(data, dict):
-        return {}, actions
-    out = dict(data)
-    try:
-        v = int(out.get("_v", 0))
-    except (TypeError, ValueError):
-        v = 0
-    if v > STATE_VERSION:
-        actions["future_version"] = v
-        return out, actions
-    if v < STATE_VERSION:
-        if "cjk_punct" in out:
-            out.pop("cjk_punct", None)
-            actions["cjk_punct_removed"] = True
-        if "preview_level" not in out and "preview" in out:
-            out["preview_level"] = 0 if out.get("preview") is False else 2
-            out["preview"] = bool(out["preview_level"])
-            actions["preview_backfilled"] = True
-        if "expand_level" in out:
-            value = out["expand_level"]
-            norm = _norm_expand(value, 0)
-            if norm != value:
-                out["expand_level"] = norm
-                actions["expand_normalized"] = True
-        if out.get("mode") != MODE_EXTRACT:
-            actions["mode_from"] = out.get("mode")
-            out["mode"] = MODE_EXTRACT
-        out["_v"] = STATE_VERSION
-    return out, actions
-
-
-def _read_state_with_actions():
+def read_state():
     try:
         with open(_state_path(), "r", encoding="utf-8") as fp:
-            raw = json.load(fp)
-    except Exception:
-        raw = {}
-    data, actions = _migrate_state(raw)
-    if "future_version" in actions:
-        log(f"state 版本 {actions['future_version']} 高于当前 {STATE_VERSION}，按原样保留")
-    return data, actions
-
-
-def read_state():
-    data, _actions = _read_state_with_actions()
+            data = json.load(fp)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    v = data.get("_v", 0)
+    if isinstance(v, int) and v > STATE_VERSION:
+        log(f"state 版本 {v} 高于当前 {STATE_VERSION}，按原样保留")
     return data
 
 
@@ -89,7 +48,7 @@ def _norm_level(value, default=0):
     return level if level in (0, 1, 2) else default
 
 
-def _norm_preview_cache_mb(value, default=8):
+def _norm_preview_cache_mb(value, default=PREVIEW_CACHE_DEFAULT_MB):
     """预览缓存字节上限（MB）收敛到 1-30，非数字/越界回退 default。"""
     try:
         mb = int(value)
@@ -99,7 +58,7 @@ def _norm_preview_cache_mb(value, default=8):
 
 
 def _preview_cache_mb_of(state):
-    """预览缓存字节上限（MB）。旧 state 无 preview_cache_mb 键 = 默认 8，无感升级。"""
+    """预览缓存字节上限（MB），未设置用默认值。"""
     return _norm_preview_cache_mb(state.get("preview_cache_mb"), PREVIEW_CACHE_DEFAULT_MB)
 
 
@@ -114,30 +73,13 @@ def _norm_face_cache_mb(value, default=FACE_CACHE_DEFAULT_MB):
 
 
 def _face_cache_mb_of(state):
-    """主 face 缓存字节上限（MB）。旧 state 无 face_cache_mb 键 = 默认 256，无感升级。"""
+    """主 face 缓存字节上限（MB），未设置用默认值。"""
     return _norm_face_cache_mb(state.get("face_cache_mb"), FACE_CACHE_DEFAULT_MB)
 
 
-def _norm_expand(value, default=0):
-    """C 方案开关：0 关 / 1 开；旧 2 档（内嵌）迁移为 1。"""
-    try:
-        level = int(value)
-    except (TypeError, ValueError):
-        return default
-    return 0 if level <= 0 else 1
-
-
 def _preview_level_of(state):
-    """预览样张档位（0 关闭 / 1 方案 A / 2 方案 B），兼容旧布尔 preview 键。"""
-    if state.get("preview_level") is not None:
-        return _norm_level(state.get("preview_level"), 2)
-    # 旧布尔迁移：preview=false → 0；缺省 / true → 2（现行方案 B 行为）
-    return 0 if state.get("preview") is False else 2
-
-
-def _expand_level_of(state):
-    """C 方案聚焦展开（旧 2 档并入 1）；已取消 UI 开关，缺省恒为开启。"""
-    return _norm_expand(state.get("expand_level"), 1)
+    """预览样张档位（0 关闭 / 1 方案 A / 2 方案 B），缺省 2。"""
+    return _norm_level(state.get("preview_level"), 2)
 
 
 def _clean_favorites(state):

@@ -105,15 +105,17 @@ CORE_PRESETS = (
 # --------------------------------------------------------------------------- #
 # 提供「一键重建」的模板（plugin.rebuild_builtin 读它）。内置槽同样是默认送的
 # 预设，可删可改；这里只是来源标记，不是特权。page_scope=[] 表示全页。
-BUILTIN_SLOTS = (
-    _builtin_slot("builtin_body", "整页字体", [], [], "verified",
-                  "整页基线：html body,html body *；无 selector，删后走无基线分支"),
-)
+_builtin_body = _builtin_slot("builtin_body", "整页字体", [], [], "verified",
+                              "整页基线：html body,html body *；无 selector，删后走无基线分支")
+# 与旧 plugin 本地模板同形：内置槽不暴露 verify 元数据，priority 固定 0
+_builtin_body.pop("verify", None)
+_builtin_body["priority"] = 0
+BUILTIN_SLOTS = {"builtin_body": _builtin_body}
 
 
 def builtin_slots():
     """返回内置槽模板的深拷贝列表。"""
-    return copy.deepcopy(list(BUILTIN_SLOTS))
+    return copy.deepcopy(list(BUILTIN_SLOTS.values()))
 
 
 # --------------------------------------------------------------------------- #
@@ -357,8 +359,6 @@ def extended_presets():
 
 def preset_slot_from_extended(entry):
     """把 EXTENDED_PRESETS 条目转成与 CORE_PRESETS 同形的槽模板（默认禁用）。"""
-    if not isinstance(entry, dict):
-        return None
     return _slot(
         entry.get("id") or "ext_custom",
         entry.get("name") or "扩展预设",
@@ -373,7 +373,5 @@ def all_preset_slots():
     """核心 + 扩展的全部槽模板（深拷贝），供 list_presets RPC 使用。"""
     out = core_presets()
     for entry in EXTENDED_PRESETS:
-        slot = preset_slot_from_extended(entry)
-        if slot is not None:
-            out.append(slot)
+        out.append(preset_slot_from_extended(entry))
     return out

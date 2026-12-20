@@ -5,21 +5,107 @@ import hashlib
 import os
 import time
 
-from .config import (CACHE_DIR, CACHE_EXTS, CACHE_KEEP_FILES, COLLECTION_EXT, DIRECT_EXT,
+from .config import (CACHE_DIR, CACHE_EXTS, COLLECTION_EXT, DIRECT_EXT,
 LATIN_STRIP_RANGES_BASE, MIME_BY_EXT,
                      PREVIEW_CACHE_SUBDIR, PREVIEW_SAMPLE_CHARS, WOFF2_MAX_BYTES,
-                     _PREVIEW_NO_GLYPH_FACES)
+                     _PREVIEW_NO_GLYPH_FACES, _merge_ranges)
 from .util import (_cache_key, _elapsed_ms, _helper, _human_size, _run, _system_python,
                    _touch, log)
 from .fonts import (_face_score, _family_map, _family_variant, _parse_charset, _pick_faces,
-                    _pick_italic_faces, _strip_variant, guard_italic_faces)
+                    _pick_italic_faces, _strip_variant, guard_italic_faces, normal_face_weights)
 from .state import _face_cache_mb_of, _preview_cache_mb_of, read_state
+
+# preview 子集只产出 ttf/woff2；主 face 缓存另含 otf/woff，用 config.CACHE_EXTS
+PREVIEW_CACHE_EXTS = (".ttf", ".woff2")
 
 
 def _is_cache_file(path):
     if not path:
         return False
     return os.path.dirname(os.path.abspath(path)) == os.path.abspath(CACHE_DIR)
+
+
+def _listdir_quiet(directory):
+    """列目录顶层文件名；目录不存在/不可读返回 None。"""
+    try:
+        return os.listdir(directory)
+    except OSError:
+        return None
+
+
+def _scan_cache_entries(directory, names, exts):
+    """按扩展名扫描目录顶层普通文件，返回 [(abspath, stat), ...]（不排序）。"""
+    entries = []
+    for name in names:
+        if not name.lower().endswith(exts):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if not os.path.isfile(path):
+            continue
+        entries.append((os.path.abspath(path), st))
+    return entries
+
+
+def _clean_stale_parts(directory, names):
+    """删除 helper 崩溃残留的 *.part 临时文件（写入未收尾超过 5 分钟的），返回删除数量。
+
+    新鲜的 .part 可能正在写入，留着；删除失败只记日志，不抛异常。
+    """
+    now_ts = time.time()
+    removed = 0
+    for name in names:
+        if not name.endswith(".part"):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if not os.path.isfile(path) or now_ts - st.st_mtime <= 300:
+            continue
+        try:
+            os.remove(path)
+        except OSError as exc:
+            log(f"缓存清理：残留临时文件 {name} 删除不了（{exc.strerror or exc}），先留着")
+            continue
+        removed += 1
+        log(f"缓存清理：删除残留临时文件 {name}（写入未收尾超过 5 分钟）")
+    return removed
+
+
+def _rm_quiet(path, on_error):
+    """删单个缓存文件；失败时调用 on_error(exc) 记日志并返回 False。"""
+    try:
+        os.remove(path)
+    except OSError as exc:
+        on_error(exc)
+        return False
+    return True
+
+
+def cache_paths_for(key, variant=""):
+    """按缓存键拼装主 face 缓存的 (ttf 路径, woff2 路径)；variant 为剔字版后缀。
+
+    key 由 _cache_key(face) 得出；variant 取 _strip_variant()（空串或形如 ".latinN"）。
+    供本文件注入/缓存反推使用，保证键名规则单点维护。
+    """
+    base = os.path.join(CACHE_DIR, f"{key}{variant}")
+    return f"{base}.ttf", f"{base}.woff2"
+
+
+def _cached_font_path(ttf, woff2, touch=False):
+    """缓存命中判定：woff2 优先，其次 ttf（均需非空）；命中返回路径，未命中返回 None。
+    touch=True 时刷新命中文件的 mtime（LRU 使用时间）。"""
+    for path in (woff2, ttf):
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            if touch:
+                _touch(path)
+            return path
+    return None
 
 
 def _prune_font_cache(protect=(), limit_bytes=None):
@@ -33,7 +119,7 @@ def _prune_font_cache(protect=(), limit_bytes=None):
     （更旧的不再考虑保留）；单个文件自身大于预算且非保护 → 也删（下次应用重抽取，
     可接受）。
     limit_bytes 仅供测试注入；缺省从 state 读 face_cache_mb（64-1024 MB，默认 256，
-    旧 state 缺键即默认）。只处理缓存目录顶层 *.ttf/*.otf/*.woff/*.woff2，不删目录、
+    state 缺键即默认）。只处理缓存目录顶层 *.ttf/*.otf/*.woff/*.woff2，不删目录、
     不碰 preview/ 子目录与其它文件；删除失败只记日志，不抛异常影响注入。
     返回删除数量（含 .part 收尾）。*.part 为 helper 崩溃残留的临时文件
     （face_extract.py 原子改名前写 out+".part"），超 5 分钟的在此收尾删除。
@@ -41,44 +127,14 @@ def _prune_font_cache(protect=(), limit_bytes=None):
     if limit_bytes is None:
         limit_bytes = _face_cache_mb_of(read_state()) * 1024 * 1024
     protected = {os.path.abspath(p) for p in protect if p}
-    try:
-        names = os.listdir(CACHE_DIR)
-    except OSError:
+    names = _listdir_quiet(CACHE_DIR)
+    if names is None:
         return 0
     # helper 崩溃残留的 *.part 临时文件（face_extract.py 写 out+".part"，原子改名前
     # 崩溃即残留）。不占字节预算，单独按超时收尾：超过 5 分钟的删掉，新鲜的留着
     # （可能是正在写入的）。
-    now_ts = time.time()
-    part_removed = 0
-    for name in names:
-        if not name.endswith(".part"):
-            continue
-        part_path = os.path.join(CACHE_DIR, name)
-        try:
-            st = os.stat(part_path)
-        except OSError:
-            continue
-        if not os.path.isfile(part_path) or now_ts - st.st_mtime <= 300:
-            continue
-        try:
-            os.remove(part_path)
-        except OSError as exc:
-            log(f"缓存清理：残留临时文件 {name} 删除不了（{exc.strerror or exc}），先留着")
-            continue
-        part_removed += 1
-        log(f"缓存清理：删除残留临时文件 {name}（写入未收尾超过 5 分钟）")
-    entries = []
-    for name in names:
-        if not name.lower().endswith(CACHE_EXTS):
-            continue
-        path = os.path.join(CACHE_DIR, name)
-        try:
-            st = os.stat(path)
-        except OSError:
-            continue
-        if not os.path.isfile(path):
-            continue
-        entries.append((os.path.abspath(path), st))
+    part_removed = _clean_stale_parts(CACHE_DIR, names)
+    entries = _scan_cache_entries(CACHE_DIR, names, CACHE_EXTS)
     entries.sort(key=lambda item: item[1].st_mtime_ns, reverse=True)
     mb = limit_bytes // (1024 * 1024)
     # 保护集体积直接取上方 os.stat 已存的 st.st_size，不再 getsize 重复 stat
@@ -98,10 +154,8 @@ def _prune_font_cache(protect=(), limit_bytes=None):
             continue
         overflow = True
         name = os.path.basename(path)
-        try:
-            os.remove(path)
-        except OSError as exc:
-            log(f"缓存清理失败：{name}（{_human_size(size)}）删除不了（{exc.strerror or exc}），先留着")
+        if not _rm_quiet(path, lambda exc: log(
+                f"缓存清理失败：{name}（{_human_size(size)}）删除不了（{exc.strerror or exc}），先留着")):
             continue
         removed += 1
         log(f"缓存清理：删除 {name}（{_human_size(size)}），原因：face 缓存字节上限 {mb} MB，它不在预算内")
@@ -122,30 +176,19 @@ def _clear_font_cache(protect=()):
     删除失败（例如文件正被占用）只记日志并继续，返回统计供前端反馈。
     """
     protected = {os.path.abspath(p) for p in protect if p}
-    try:
-        names = os.listdir(CACHE_DIR)
-    except OSError:
+    names = _listdir_quiet(CACHE_DIR)
+    if names is None:
         return {"removed": 0, "freed": 0, "kept": 0, "failed": 0}
     removed = kept = failed = 0
     freed = 0
-    for name in names:
-        if not name.lower().endswith(CACHE_EXTS):
-            continue
-        path = os.path.join(CACHE_DIR, name)
-        try:
-            st = os.stat(path)
-        except OSError:
-            continue
-        if not os.path.isfile(path):
-            continue
-        if os.path.abspath(path) in protected:
+    for path, st in _scan_cache_entries(CACHE_DIR, names, CACHE_EXTS):
+        if path in protected:
             kept += 1
             continue
-        try:
-            os.remove(path)
-        except OSError as exc:
+        name = os.path.basename(path)
+        if not _rm_quiet(path, lambda exc: log(
+                f"清除字体缓存：{name} 删除失败（{exc.strerror or exc}），可能正被占用，保留")):
             failed += 1
-            log(f"清除字体缓存：{name} 删除失败（{exc.strerror or exc}），可能正被占用，保留")
             continue
         removed += 1
         freed += st.st_size
@@ -184,16 +227,12 @@ def _ensure_font_file(face):
         return path, MIME_BY_EXT.get(ext, "font/ttf")
 
     os.makedirs(CACHE_DIR, exist_ok=True)
-    key = _cache_key(face)
-    ttf = os.path.join(CACHE_DIR, f"{key}.ttf")
-    woff2 = os.path.join(CACHE_DIR, f"{key}.woff2")
+    ttf, woff2 = cache_paths_for(_cache_key(face))
 
-    if os.path.exists(woff2) and os.path.getsize(woff2) > 0:
-        _touch(woff2)  # 命中缓存 = 一次使用，刷新 LRU 时间
+    hit = _cached_font_path(ttf, woff2, touch=True)  # 命中缓存 = 一次使用，刷新 LRU 时间
+    if hit == woff2:
         return woff2, "font/woff2"
-    if os.path.exists(ttf) and os.path.getsize(ttf) > 0:
-        _touch(ttf)
-    if not (os.path.exists(ttf) and os.path.getsize(ttf) > 0):
+    if hit is None:
         _t0 = time.monotonic()
         proc = _run(
             [_system_python(), _helper(), "extract", path, str(face["index"]), ttf],
@@ -218,17 +257,14 @@ def _ensure_latin_file(face):
     """
     variant = _strip_variant()
     key = _cache_key(face)
-    ttf = os.path.join(CACHE_DIR, f"{key}{variant}.ttf")
-    woff2 = os.path.join(CACHE_DIR, f"{key}{variant}.woff2")
+    ttf, woff2 = cache_paths_for(key, variant)
     ranges = LATIN_STRIP_RANGES_BASE
     strip_arg = ",".join(f"{lo:X}-{hi:X}" if hi > lo else f"{lo:X}" for lo, hi in ranges)
 
-    if os.path.exists(woff2) and os.path.getsize(woff2) > 0:
-        _touch(woff2)  # 命中缓存 = 一次使用，刷新 LRU 时间
+    hit = _cached_font_path(ttf, woff2, touch=True)  # 命中缓存 = 一次使用，刷新 LRU 时间
+    if hit == woff2:
         return woff2, "font/woff2", True, False
-    if os.path.exists(ttf) and os.path.getsize(ttf) > 0:
-        _touch(ttf)
-    if not (os.path.exists(ttf) and os.path.getsize(ttf) > 0):
+    if hit is None:
         try:
             _t0 = time.monotonic()
             proc = _run(
@@ -267,41 +303,11 @@ def _prune_preview_cache(limit_bytes=None):
     if limit_bytes is None:
         limit_bytes = _preview_cache_mb_of(read_state()) * 1024 * 1024
     d = _preview_cache_dir()
-    try:
-        names = os.listdir(d)
-    except OSError:
+    names = _listdir_quiet(d)
+    if names is None:
         return 0
-    now_ts = time.time()
-    removed = 0
-    for name in names:
-        if not name.endswith(".part"):
-            continue
-        path = os.path.join(d, name)
-        try:
-            st = os.stat(path)
-        except OSError:
-            continue
-        if not os.path.isfile(path) or now_ts - st.st_mtime <= 300:
-            continue
-        try:
-            os.remove(path)
-        except OSError as exc:
-            log(f"缓存清理：残留临时文件 {name} 删除不了（{exc.strerror or exc}），先留着")
-            continue
-        removed += 1
-        log(f"缓存清理：删除残留临时文件 {name}（写入未收尾超过 5 分钟）")
-    entries = []
-    for name in names:
-        if not name.lower().endswith((".ttf", ".woff2")):
-            continue
-        path = os.path.join(d, name)
-        try:
-            st = os.stat(path)
-        except OSError:
-            continue
-        if not os.path.isfile(path):
-            continue
-        entries.append((path, st))
+    removed = _clean_stale_parts(d, names)
+    entries = _scan_cache_entries(d, names, PREVIEW_CACHE_EXTS)
     entries.sort(key=lambda item: item[1].st_mtime_ns, reverse=True)
     kept_count = 0
     kept_bytes = 0
@@ -310,10 +316,8 @@ def _prune_preview_cache(limit_bytes=None):
             kept_count += 1
             kept_bytes += st.st_size
             continue
-        try:
-            os.remove(path)
-        except OSError as exc:
-            log(f"缓存清理：preview 子集 {os.path.basename(path)} 删除不了（{exc.strerror or exc}），先留着")
+        if not _rm_quiet(path, lambda exc: log(
+                f"缓存清理：preview 子集 {os.path.basename(path)} 删除不了（{exc.strerror or exc}），先留着")):
             continue
         removed += 1
     if removed:
@@ -331,20 +335,12 @@ def _charset_has_sample_glyphs(charset_spec, family):
     返回 True=有样张字形 / False=无 / None=不可判定（charset 缺失或解析不出区间，
     此时预检降级 fontTools 路径）。区间排序合并后逐样张码位二分，微秒级。
     """
-    if not charset_spec:
+    if not charset_spec or not isinstance(charset_spec, str):
         return None
-    try:
-        ranges = _parse_charset(charset_spec)
-    except Exception:
-        return None
+    ranges = _parse_charset(charset_spec)
     if not ranges:
         return None
-    merged = []
-    for lo, hi in sorted(ranges):
-        if merged and lo <= merged[-1][1] + 1:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
-        else:
-            merged.append((lo, hi))
+    merged = _merge_ranges(ranges)
     starts = [lo for lo, _ in merged]
     for ch in set(PREVIEW_SAMPLE_CHARS + family):
         cp = ord(ch)
@@ -366,7 +362,7 @@ def _face_has_sample_glyphs(face, family):
     ① 优先用 face["charset"]（fontconfig charset 区间串，_faces 已存进 face）做
     纯区间判定——与 ② 读 cmap 是同一覆盖事实的两种描述，纯集合运算微秒级，免去
     50ms–2s 的 fontTools 进程内解析（持 GIL 挤占同进程事件循环与字体 HTTP 服务，
-    真机 QAM/Home/MainMenu 打开卡顿主犯）；charset 缺失（旧 face dict / 裸 dict）
+    真机 QAM/Home/MainMenu 打开卡顿主犯）；charset 缺失
     或解析不出区间时返回 None（不可判定），降级到 ②。② 读原始字体文件的 cmap
     （fontTools lazy=True、仅 .ttc/.otc 传 fontNumber、close-in-finally），直接读
     原始文件而不是子集 ttf：无字形时连子集都不必抽，也能拦下 1.4.23 遗留的空字形
@@ -451,9 +447,10 @@ def _subset_preview_face(face, family, variant=""):
     ttf = os.path.join(d, key + ".ttf")
     woff2 = os.path.join(d, key + ".woff2")
 
-    if os.path.exists(woff2) and os.path.getsize(woff2) > 0:
+    hit = _cached_font_path(ttf, woff2)
+    if hit == woff2:
         return woff2, "font/woff2"
-    if not (os.path.exists(ttf) and os.path.getsize(ttf) > 0):
+    if hit is None:
         proc = _run(
             [_system_python(), _helper(), "preview", face["file"], str(face["index"]), ttf,
              # 保留字符 = 样张文本 + 族名：名字元素永远用自身字体渲染（字体名自成样张），
@@ -487,11 +484,11 @@ def _prepare_preview_faces(family):
     if not choices:
         return None
     weights = [w for w, _ in choices]
-    targets = {_target_preview_weight(weights, 400),
+    base_weight = _target_preview_weight(weights, 400)
+    targets = {base_weight,
                _target_preview_weight(weights, 600),
                _target_preview_weight(weights, 700)}
     choices = [(w, f) for w, f in choices if w in targets]
-    base_weight = _target_preview_weight(weights, 400)
     base = dict(choices)[base_weight]
 
     # 无样张字形检查放在 woff2 缓存命中之前：1.4.23 遗留的空字形 woff2
@@ -536,7 +533,7 @@ def _prepare_preview_italic_faces(family):
         return []
     synth_none = bool(read_state().get("synth_weight_none", True))
     reg, med, bold = _pick_faces(entry, prefer_zh=True)
-    normal_weights = {w for w, face in zip((400, 500, 700), (reg, med, bold)) if face is not None}
+    normal_weights = normal_face_weights(reg, med, bold)
     guarded = guard_italic_faces(normal_weights, italic_map, synth_none)
     if not guarded:
         return []
@@ -561,21 +558,6 @@ def _prepare_preview_italic_faces(family):
     return out
 
 
-def _prepare_preview_face(family):
-    """兼容旧调用：返回 (regular, bold) 两个 pair；bold 取 ≥600 中最接近 700 的真面。"""
-    faces = _prepare_preview_faces(family)
-    if not faces:
-        return None
-    by_weight = dict(faces)
-    base_weight = min(by_weight, key=lambda w: abs(w - 400))
-    bold_weight = None
-    bold_candidates = [w for w in by_weight if w >= 600]
-    if bold_candidates:
-        bold_weight = min(bold_candidates, key=lambda w: abs(w - 700))
-    bold = by_weight.get(bold_weight) if bold_weight is not None and bold_weight != base_weight else None
-    return by_weight[base_weight], bold
-
-
 def cache_files_for_state(state, families):
     """按 state 反推当前注入会用到的缓存文件名(零抽取)。
     "state → 预期缓存名"推导的唯一入口:启动保护集与 _prepare_extract 的实际产物键名
@@ -590,8 +572,7 @@ def cache_files_for_state(state, families):
     names = []
 
     def full_names(face):
-        key = _cache_key(face)
-        return (os.path.join(CACHE_DIR, f"{key}.ttf"), os.path.join(CACHE_DIR, f"{key}.woff2"))
+        return cache_paths_for(_cache_key(face))
 
     split_on = bool(state.get("cjk_split"))
     synth_none = bool(state.get("synth_weight_none", True))
@@ -606,13 +587,9 @@ def cache_files_for_state(state, families):
                 continue
             names.extend(full_names(face))
             if split_on:
-                variant = _strip_variant()
-                key = _cache_key(face)
-                names.append(os.path.join(CACHE_DIR, f"{key}{variant}.ttf"))
-                names.append(os.path.join(CACHE_DIR, f"{key}{variant}.woff2"))
+                names.extend(cache_paths_for(_cache_key(face), _strip_variant()))
         if italic_on:
-            normal_weights = {w for w, face in zip((400, 500, 700), registered)
-                              if face is not None}
+            normal_weights = normal_face_weights(*registered)
             guarded = guard_italic_faces(
                 normal_weights, _pick_italic_faces(entry, prefer_zh=not split_on),
                 synth_none)
@@ -628,8 +605,7 @@ def cache_files_for_state(state, families):
                 if face is not None:
                     names.extend(full_names(face))
             if italic_on:
-                normal_weights = {w for w, face in zip((400, 500, 700), picked)
-                                  if face is not None}
+                normal_weights = normal_face_weights(reg, med, bold)
                 guarded = guard_italic_faces(
                     normal_weights, _pick_italic_faces(entry, prefer_zh=True), synth_none)
                 for face in guarded.values():

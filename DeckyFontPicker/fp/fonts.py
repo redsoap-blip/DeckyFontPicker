@@ -8,8 +8,14 @@ from typing import TypedDict
 
 from .config import (COLLECTION_EXT, DIRECT_EXT, EMOJI_FALLBACK, FC_FORMAT, PREFERRED_CJK,
                      LATIN_STRIP_MASK_VERSION, STEAM_UI_FONT, USABLE_FORMATS, _FAMILY_CACHE,
-                     _FC_WEIGHTS)
+                     _FC_WEIGHTS, _merge_ranges)
 from .util import _elapsed_ms, _run, log
+
+
+# 回退链尾部公共常量：SYSTEM_FALLBACK_TAIL 供不含 emoji 的链使用（plugin 西文槽为空等）；
+# FULL_FALLBACK_TAIL 在其前面接 emoji 回退（fonts / region 常规回退链）。
+SYSTEM_FALLBACK_TAIL = ("system-ui", "sans-serif")
+FULL_FALLBACK_TAIL = tuple(EMOJI_FALLBACK) + SYSTEM_FALLBACK_TAIL
 
 
 def _strip_variant():
@@ -143,12 +149,7 @@ def _cjk_coverage(ranges) -> int:
     """charset 区间与 CJK 统一表意文字区间的交集码位数（同一码位只算一次）。"""
     if not ranges:
         return 0
-    merged = []
-    for lo, hi in sorted(ranges):
-        if merged and lo <= merged[-1][1] + 1:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
-        else:
-            merged.append((lo, hi))
+    merged = _merge_ranges(ranges)
     total = 0
     for zlo, zhi in ZH_RANGES:
         for lo, hi in merged:
@@ -212,8 +213,7 @@ def _faces():
         except ValueError:
             slant = None
         style = parts[1].strip()
-        style_lower = style.lower()
-        italic = (slant in (100, 110)) or ("italic" in style_lower) or ("oblique" in style_lower)
+        italic = _is_italic_face({"style": style, "slant": slant})
         # 已在「中文」类的字体不再进「含中文」，两类不重叠
         zh_extra = (not zh) and _cjk_coverage(_parse_charset(charset)) >= ZH_EXTRA_MIN_CHARS
         key = (families[0], style, path, index)
@@ -365,7 +365,7 @@ def _lang_display_order(tags) -> list:
     def group(tag):
         t = tag.lower()
         base = t.split("-")[0]
-        if t == "zh" or t.startswith("zh-") or t == "yue":
+        if _has_zh(t):
             return 0
         if base == "en":
             return 1
@@ -428,7 +428,6 @@ class StatePayload(TypedDict, total=False):
     inject_level: str  # _inject_status 四态：done / healed / failed / none
     inject_text: str  # 最近一次用户注入的时间戳文案
     heal_text: str  # 最近一次自动补注的时间戳文案
-    mode: str  # 投递模式，恒 MODE_EXTRACT
     family: str | None  # 当前注入的族名，未注入为 None
     family_cjk: str | None  # CJK 槽族名（state 原值），未设置为 None
     has_css: bool  # 是否已有注入的 CSS
@@ -444,9 +443,7 @@ class StatePayload(TypedDict, total=False):
     cjk_split: bool  # 分槽注入开关
     synth_weight_none: bool  # 去掉合成粗斜体开关（缺省开）
     italic: bool  # 全局斜体开关（缺省关）
-    preview: bool  # 预览开关（档位非 0）
     preview_level: int  # 预览档位
-    expand_level: int  # 预览展开档位
     preview_cache_mb: int  # 预览子集缓存字节上限（MB），1-30，默认 8（高级分区滑块）
     strip: dict  # 剔字记账 {"done": bool, "fallback": bool}
     full_backfill: bool  # 完整版 face 是否以 Full 内部族回填
@@ -503,13 +500,44 @@ def list_families(families=None) -> list[dict]:
     return out
 
 
+def _is_italic_face(face):
+    """斜体判定统一口径：slant 100/110、italic 标记或 style 含 italic/oblique。"""
+    style = (face.get("style") or "").lower()
+    return bool(face.get("italic") or face.get("slant") in (100, 110)
+                or "italic" in style or "oblique" in style)
+
+
 def _face_score(face):
     """倾斜/压缩/非常规字形排在后面。"""
     style = (face.get("style") or "").lower()
-    italic = 2 if (face.get("italic") or "italic" in style or "oblique" in style) else 0
+    italic = 2 if _is_italic_face(face) else 0
     width = 1 if any(w in style for w in ("condensed", "compressed", "narrow", "expanded", "wide")) else 0
     plain = 0 if ("regular" in style or "normal" in style or "book" in style) else 1
     return (italic, width, plain)
+
+
+def _closest_face(pool, target, minimum=None, exact=None):
+    """按 CSS 字重最接近 target 选面；同距离按 _face_score 与 collection 决胜。"""
+    candidates = [f for f in pool if minimum is None or f["weight"] >= minimum]
+    if exact is not None:
+        candidates = [f for f in candidates if f["weight"] == exact]
+    if not candidates:
+        return None
+    return min(
+        candidates,
+        key=lambda f: (abs(f["weight"] - target),) + _face_score(f) + (f["collection"],),
+    )
+
+
+def _same_face(a, b):
+    """两个 face 是否指向同一文件同一实例（None 恒不等）。"""
+    return (a is not None and b is not None
+            and a["file"] == b["file"] and a["index"] == b["index"])
+
+
+def normal_face_weights(reg, med, bold) -> set:
+    """已选三字重面里实际存在的 CSS 字重集合（guard_italic_faces 的 normal_weights 口径）。"""
+    return {w for w, face in zip((400, 500, 700), (reg, med, bold)) if face is not None}
 
 
 def _pick_faces(entry, prefer_zh=True) -> "tuple[FaceDict | None, FaceDict | None, FaceDict | None]":
@@ -528,23 +556,12 @@ def _pick_faces(entry, prefer_zh=True) -> "tuple[FaceDict | None, FaceDict | Non
     else:
         pool = faces
 
-    def closest(target, minimum=None, exact=None):
-        candidates = [f for f in pool if minimum is None or f["weight"] >= minimum]
-        if exact is not None:
-            candidates = [f for f in candidates if f["weight"] == exact]
-        if not candidates:
-            return None
-        return min(
-            candidates,
-            key=lambda f: (abs(f["weight"] - target),) + _face_score(f) + (f["collection"],),
-        )
-
-    regular = closest(400)
-    medium = closest(500, exact=500)
-    bold = closest(700, minimum=600)
-    if medium is not None and regular is not None and medium["file"] == regular["file"] and medium["index"] == regular["index"]:
+    regular = _closest_face(pool, 400)
+    medium = _closest_face(pool, 500, exact=500)
+    bold = _closest_face(pool, 700, minimum=600)
+    if _same_face(medium, regular):
         medium = None  # 同一个 face 不需要重复注册
-    if bold is not None and regular is not None and bold["file"] == regular["file"] and bold["index"] == regular["index"]:
+    if _same_face(bold, regular):
         bold = None  # 同一个 face 不需要重复注册
     return regular, medium, bold
 
@@ -552,52 +569,31 @@ def _pick_faces(entry, prefer_zh=True) -> "tuple[FaceDict | None, FaceDict | Non
 def _pick_italic_faces(entry, prefer_zh=True) -> "dict[int, FaceDict]":
     """挑 400/500/700 的斜体面，返回 {CSS 字重: face}；没有斜体面返回 {}。
 
-    仿 _pick_faces，但候选池只保留 _face_score 判定为 italic 的 face
-    （style 含 italic/oblique 或 face["italic"] 为真）。只给斜体路径用，
+    仿 _pick_faces，但候选池只保留 _is_italic_face 判定为斜体的 face
+    （style 含 italic/oblique、slant 100/110 或 face["italic"] 为真）。只给斜体路径用，
     绝不往 _pick_faces 的直立选面里塞斜体面。medium 仍严格要求 CSS 500，
     bold 仍从 >=600 里挑；与 regular 同一个 face 时置空避免重复注册。
     """
-    faces = entry.get("faces", []) if isinstance(entry, dict) else []
-    italic_faces = [f for f in faces if _face_score(f)[0] > 0]
+    faces = entry["faces"]
+    italic_faces = [f for f in faces if _is_italic_face(f)]
     if prefer_zh:
-        zh_faces = [f for f in italic_faces if f.get("zh")]
+        zh_faces = [f for f in italic_faces if f["zh"]]
         pool = zh_faces or italic_faces
     else:
         pool = italic_faces
     if not pool:
         return {}
 
-    def weight_of(face):
-        try:
-            return int(face.get("weight", 400))
-        except (TypeError, ValueError):
-            return 400
-
-    def closest(target, minimum=None, exact=None):
-        candidates = [f for f in pool if minimum is None or weight_of(f) >= minimum]
-        if exact is not None:
-            candidates = [f for f in candidates if weight_of(f) == exact]
-        if not candidates:
-            return None
-        return min(
-            candidates,
-            key=lambda f: (abs(weight_of(f) - target),) + _face_score(f) + (bool(f.get("collection")),),
-        )
-
-    regular = closest(400)
-    medium = closest(500, exact=500)
-    bold = closest(700, minimum=600)
-
-    def same(a, b):
-        return (a is not None and b is not None
-                and a.get("file") == b.get("file") and a.get("index", 0) == b.get("index", 0))
+    regular = _closest_face(pool, 400)
+    medium = _closest_face(pool, 500, exact=500)
+    bold = _closest_face(pool, 700, minimum=600)
 
     out = {}
     if regular is not None:
         out[400] = regular
-    if medium is not None and not same(medium, regular):
+    if medium is not None and not _same_face(medium, regular):
         out[500] = medium
-    if bold is not None and not same(bold, regular):
+    if bold is not None and not _same_face(bold, regular):
         out[700] = bold
     return out
 
@@ -636,8 +632,7 @@ def _build_chain(families, family, has_zh):
     """1.4.2 行为的回退链：所选字体不含中文时自动补一个已安装的 CJK 族，
     再固定接 emoji 与通用回退。返回值不含内部族名。"""
     chain = _pick_auto_cjk(families, family) if not has_zh else []
-    chain.extend(EMOJI_FALLBACK)
-    chain.extend(["system-ui", "sans-serif"])
+    chain.extend(FULL_FALLBACK_TAIL)
     return chain
 
 
@@ -660,6 +655,5 @@ def _fallback_families(families, family, has_zh, split_on=False, cjk_family=None
     else:
         chain = _pick_auto_cjk(families, family)
     chain.append(STEAM_UI_FONT)
-    chain.extend(EMOJI_FALLBACK)
-    chain.extend(["system-ui", "sans-serif"])
+    chain.extend(FULL_FALLBACK_TAIL)
     return chain
