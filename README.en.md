@@ -8,7 +8,11 @@
 
 A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that applies any font already installed on your Steam Deck to the Steam Big Screen UI — Home, MainMenu, the Quick Access Menu, and notification toasts such as friend-online popups. It never writes to `~/homebrew/themes` and does not need CSS Loader: styles go in through Decky's own `inject_css_into_tab` and are removed again when you restore the default.
 
-**Current version: 2.3.6.** Two packages are available: `DeckyFontPicker-2.3.6.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-2.3.6-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
+**Current version: 2.3.7.** Two packages are available: `DeckyFontPicker-2.3.7.zip` (full build, `fontTools` 4.68.0 bundled) and `DeckyFontPicker-2.3.7-lite.zip` (lite build, no bundled `fontTools` — install it system-wide). Both behave identically and the panel follows the Steam UI language in four languages. Single-file fonts need no dependency; collection extraction and per-language subsetting do require `fontTools`.
+
+### What's new in 2.3.7
+
+- **Fixed region injection not re-applying after returning from Desktop to Game Mode**: on a cold boot or after switching from Desktop Mode back to Game Mode, the frontend could miss the first UI mode notification, and if `SteamClient.UI` was not ready early on the subscription was abandoned permanently. The frontend now retries the subscription briefly and notifies the backend to open a bounded re-injection window when the first callback is already Game Mode; the backend `on_ui_loaded` also checks the current CEF tabs to detect Big Picture Mode and triggers a fallback window (it verifies existing styles first, so nothing is re-injected if still present, and Desktop Mode never triggers it).
 
 ### What's new in 2.3.6
 
@@ -30,8 +34,8 @@ A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that 
 
    | Package | Best for | Dependency |
    | --- | --- | --- |
-   | `DeckyFontPicker-2.3.6.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
-   | `DeckyFontPicker-2.3.6-lite.zip` | Small archive (~230 KB), self-managed deps | system Python with `fontTools` importable |
+   | `DeckyFontPicker-2.3.7.zip` | Works out of the box | `fontTools` 4.68.0 bundled |
+   | `DeckyFontPicker-2.3.7-lite.zip` | Small archive (~230 KB), self-managed deps | system Python with `fontTools` importable |
 
    Lite users install the dependency first (pick one):
 

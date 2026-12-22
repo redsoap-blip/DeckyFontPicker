@@ -3327,29 +3327,53 @@
         var MODE_DESKTOP = 7;
         var primed = false;
         var last = null;
-        try {
-            var UI = window.SteamClient && window.SteamClient.UI;
-            if (!UI || !UI.RegisterForUIModeChanged) return;
-            UI.RegisterForUIModeChanged(function (mode) {
-                var value = Number(mode);
-                if (!primed) {
-                    // 注册时的首次回调就是当前模式，不是变化
-                    primed = true;
-                    last = value;
+        var subscribed = false;
+        var tries = 0;
+
+        function notify(value) {
+            try {
+                if (window.DeckyBackend && window.DeckyBackend.call) {
+                    window.DeckyBackend
+                        .call("loader/call_legacy_plugin_method", "Font Picker", "on_ui_mode_changed", { mode: value })
+                        .catch(function () {});
+                }
+            } catch (e) { /* 后端未就绪时忽略 */ }
+        }
+
+        function onMode(mode) {
+            var value = Number(mode);
+            if (!primed) {
+                // 注册时的首次回调就是当前模式，不是变化；但如果当前已经在大屏模式，
+                // 仍要通知后端开一次有界补注窗口：冷开机 / 从桌面切回大屏时前端模块
+                // 会重新求值，页面样式可能已随重建丢失，不能把这唯一一次回调吞掉
+                // （后端窗口先验活，样式仍在则不会重复注入）。
+                primed = true;
+                last = value;
+                if (value === MODE_GAMEPAD) notify(value);
+                return;
+            }
+            if (value !== MODE_GAMEPAD && value !== MODE_DESKTOP) return;
+            if (value === last) return;
+            last = value;
+            notify(value);
+        }
+
+        function subscribe() {
+            if (subscribed) return;
+            try {
+                var UI = window.SteamClient && window.SteamClient.UI;
+                if (!UI || !UI.RegisterForUIModeChanged) {
+                    // 冷开机早期 SteamClient.UI 可能还没就绪：短暂重试，不要一次失败就永久放弃
+                    if (tries++ < 60) setTimeout(subscribe, 500);
                     return;
                 }
-                if (value !== MODE_GAMEPAD && value !== MODE_DESKTOP) return;
-                if (value === last) return;
-                last = value;
-                try {
-                    if (window.DeckyBackend && window.DeckyBackend.call) {
-                        window.DeckyBackend
-                            .call("loader/call_legacy_plugin_method", "Font Picker", "on_ui_mode_changed", { mode: value })
-                            .catch(function () {});
-                    }
-                } catch (e) { /* 后端未就绪时忽略 */ }
-            });
-        } catch (e) { /* 订阅失败不影响插件其它功能 */ }
+                UI.RegisterForUIModeChanged(onMode);
+                subscribed = true;
+            } catch (e) {
+                if (tries++ < 60) setTimeout(subscribe, 500);
+            }
+        }
+        subscribe();
     })();
 
     var index = deckyFrontendLib.definePlugin(function (serverApi) {

@@ -10,7 +10,8 @@ import uuid
 from .config import (CJK_FACE_UNICODE_RANGE, DYNAMIC_PREFIX, FALLBACK_TABS,
                      INTERNAL_FAMILY, INTERNAL_FAMILY_CJK, INTERNAL_FAMILY_FULL,
                      LATIN_FACE_UNICODE_RANGE, PREFERRED_CJK, STEAM_UI_FONT, TARGETS,
-                     TOAST_TAB_PREFIX, TOAST_WS_BACKOFF, UI_MODE_DESKTOP, WINDOW_BACKOFF,
+                     TOAST_TAB_PREFIX, TOAST_WS_BACKOFF, UI_MODE_BIG_PICTURE, UI_MODE_DESKTOP,
+                     WINDOW_BACKOFF,
                      WINDOW_DELAY, WINDOW_TOTAL, _CEF_CACHE, _FT_CACHE, _LIVE, _PREVIEW_STATS)
 from .util import (_KeyedError, _elapsed_ms, _recent_log, _require_fonttools_if_needed,
                    _fonttools_refresh, log)
@@ -95,7 +96,7 @@ CONFIG_USER_FIELDS = (
     "disabled_pages", "preview_level", "face_cache_mb", "preview_cache_mb", "default_font",
 )
 CONFIG_APP_NAME = "DeckyFontPicker"
-CONFIG_APP_VERSION = "2.3.6"
+CONFIG_APP_VERSION = "2.3.7"
 
 
 def _export_config_fields(state):
@@ -1542,8 +1543,23 @@ class Plugin:
         return await plugin._apply(family)
 
     async def on_ui_loaded(self):
-        """前端模块加载时的空壳回调：只记日志，不做任何注入。"""
-        log("前端模块已加载（on_ui_loaded），本步不做任何注入")
+        """前端模块加载时调用：若当前已在大屏模式，开一次有界补注窗口。
+
+        冷开机、从桌面模式切回游戏模式（Steam CEF 重启）后前端模块都会重新求值，
+        此时大屏页面可能刚重建、样式已随页面丢失；前端 UI 模式事件在部分启动时序下
+        可能收不到（例如模块加载时已在游戏模式，首次回调会被当作初始值），这里按
+        当前 CEF tab 判断是否处于大屏模式兜底：是则开一次窗口（先验活，样式仍在
+        则不会重复注入），桌面模式不触发。
+        """
+        plugin = _bind(self)
+        log("前端模块已加载（on_ui_loaded），检查是否需要补注入")
+        if not plugin._css and not plugin._css_pages:
+            return {"ok": True}
+        titles = await asyncio.to_thread(_cef_titles)
+        main_candidates = TARGETS[0][2]
+        if titles is not None and any(tab in titles for tab in main_candidates):
+            await plugin._start_inject_window(UI_MODE_BIG_PICTURE)
+            return {"ok": True, "heal": True}
         return {"ok": True}
 
     # ---- 日志 ----

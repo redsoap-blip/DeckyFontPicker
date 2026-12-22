@@ -8,7 +8,11 @@
 
 一个 [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) 插件：把 Steam Deck 上已经装好的任意字体应用到 Steam 大屏界面——主页、MainMenu、快捷访问菜单，以及好友上线这类通知弹窗。它不写 `~/homebrew/themes`，也不依赖 CSS Loader，样式由 Decky 自己的 `inject_css_into_tab` 注入，恢复默认时再拆掉。
 
-**当前版本：2.3.6。** 提供两个安装包：`DeckyFontPicker-2.3.6.zip`（完整版，内置 `fontTools` 4.68.0）与 `DeckyFontPicker-2.3.6-lite.zip`（轻量版，不含 `fontTools`，需系统安装）。两版功能一致、四语言面板跟随 Steam 界面语言；单文件字体零依赖，集合字体抽取与「按语言注入」剔字才需要 `fontTools`。
+**当前版本：2.3.7。** 提供两个安装包：`DeckyFontPicker-2.3.7.zip`（完整版，内置 `fontTools` 4.68.0）与 `DeckyFontPicker-2.3.7-lite.zip`（轻量版，不含 `fontTools`，需系统安装）。两版功能一致、四语言面板跟随 Steam 界面语言；单文件字体零依赖，集合字体抽取与「按语言注入」剔字才需要 `fontTools`。
+
+### 2.3.7 更新说明
+
+- **修复从桌面返回游戏模式后分区注入未自动补注**：冷开机或从桌面模式切回游戏模式时，前端可能错过首次 UI 模式通知，且 `SteamClient.UI` 早期未就绪时订阅会被永久放弃。现在前端会短暂重试订阅，并在首次回调即为游戏模式时通知后端开一次有界补注窗口；后端 `on_ui_loaded` 也会按当前 CEF Tab 判断是否在大屏模式并兜底补注（先验活，样式仍在不会重复注入，桌面模式不触发）。
 
 ### 2.3.6 更新说明
 
@@ -30,8 +34,8 @@
 
    | 包 | 适合 | 依赖 |
    | --- | --- | --- |
-   | `DeckyFontPicker-2.3.6.zip` | 开箱即用，不想管依赖 | 内置 `fontTools` 4.68.0 |
-   | `DeckyFontPicker-2.3.6-lite.zip` | 包体小（约 230 KB），愿意自装依赖 | 系统 Python 能 `import fontTools` |
+   | `DeckyFontPicker-2.3.7.zip` | 开箱即用，不想管依赖 | 内置 `fontTools` 4.68.0 |
+   | `DeckyFontPicker-2.3.7-lite.zip` | 包体小（约 230 KB），愿意自装依赖 | 系统 Python 能 `import fontTools` |
 
    轻量版用户先装依赖（选一种）：
 
